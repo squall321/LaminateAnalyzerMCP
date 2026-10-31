@@ -1,8 +1,11 @@
 # LaminateAnalyzer MCP 서버 — FastMCP tool 등록과 guide 리소스 (계획서 §6.2, §6.6)
 from __future__ import annotations
 
+from typing import Annotated
+
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import Field
 
 from app import config, units
 from app.errors import CATALOG, item
@@ -26,6 +29,54 @@ mcp = FastMCP(
 )
 
 
+def _alts(values) -> str:
+    """허용값 목록을 설명에 넣을 꼴로 — 서버 안내문과 같은 "a"|"b" 표기."""
+    q = chr(34)
+    return "|".join(f"{q}{v}{q}" for v in values)
+
+
+# 인자 설명(inputSchema 의 description) — 클라이언트 LLM 과 포털 절차 화면이 도구 설명과 함께
+# 인자마다 이 글을 읽는다(포털 B37 · 게이트웨이 /tools-map 의 arg_scores). 허용값·상한은 코드
+# 상수에서 읽는다 — 손으로 적은 값은 낡는다. 긴 규칙은 복사하지 않고 도구 설명을 가리킨다.
+_A_LAMINATE = (
+    f'적층 정의 객체 {{"unit_system": {_alts(units.SUPPORTED_UNIT_SYSTEMS)}, '
+    f'"laminae": [{{"thickness", "angle_deg", '
+    f'"material"}}, ...]}}. laminae[0] 이 최하단 ply, angle_deg 는 +x→섬유1축 CCW 양수다. '
+    f'단위는 unit_system 이 정한다(SI = Pa·m, SI_mm = MPa·mm). 완전한 예시는 '
+    f'get_reference_cases, 칸의 뜻은 validate_laminate_input 으로 확인한다.')
+_A_INCLUDE = f"반환할 블록만 고른다 — {_alts(PIPE.VALID_INCLUDE)} 중 여럿. 생략하면 전부 낸다."
+_A_NEUTRAL_AXIS_MODE = (f"중립면 정의 — {_alts(PIPE.NA_MODES)}. clt_weighted 는 ABD 기준 "
+                        f"가중 중립면, beam_equivalent 는 단위 폭 보 등가다.")
+_A_INCLUDE_ABD_6X6 = "참이면 A·B·D 를 6×6 한 덩어리로도 함께 낸다(3×3 블록은 그대로 낸다)."
+_A_INCLUDE_DEBUG = "참이면 중간값·계산 시간을 debug 블록에 담는다. 결정론 계약에서 제외되는 유일한 블록이다."
+
+_A_LOADS = ('단위 폭당 하중 {"N": [Nx, Ny, Nxy], "M": [Mx, My, Mxy]} — N 은 힘/길이, M 은 '
+            '모멘트(=힘). 생략하면 0 이다. 압축은 음수다.')
+_A_DELTA_T = "온도 변화 [K] — 주면 열하중을 중첩한다. 전 ply 에 CTE(alpha1·alpha2)가 필요하다."
+_A_DETAIL = (f"반환 상세도 — {_alts(PIPE.DETAIL_MODES)}. auto 는 ply 가 "
+             f"{config.SUMMARY_PLY_LIMIT} 개를 넘으면 임계 상위 {config.SUMMARY_TOP_N} 개만 "
+             f"내고 truncation 을 붙인다.")
+_A_PANEL = (f'판 크기 {{{", ".join(_alts([k]) for k in PIPE.PANEL_KEYS)}}} (양수, 길이 단위) — '
+            f'**압축 하중이면 반드시 준다.** 주면 강도·좌굴 여유를 같은 척도로 정렬해 '
+            f'governing_mode 를 낸다. 없으면 W130 으로 경고만 한다.')
+
+_A_LOADS_MAX = ('사이클 한쪽 끝의 단위 폭당 하중 {"N": [...], "M": [...]} — loads 와 같은 꼴·단위다.')
+_A_LOADS_MIN = ("사이클 다른 끝의 하중. 생략하면 0 이라 영-인장(R=0) 이고, 완전반복은 부호 반대 "
+                "하중을 준다. 두 인자의 순서는 결과를 바꾸지 않는다.")
+_A_FATIGUE_DETAIL = (f"반환 상세도 — {_alts(PIPE.FATIGUE_DETAIL_MODES)}. 이 도구는 summary 를 "
+                     f"받지 않는다.")
+
+_A_KAPPA = ("지정 곡률 [κx, κy, κxy] (1/길이) — 자유로 둘 성분은 null 이다. bend_radius 와 "
+            "동시에 쓸 수 없다.")
+_A_BEND_RADIUS = "굽힘 반경(길이 단위, 양수) — κ = 1/R 로 bend_axis 축에 건다. kappa 와 동시에 쓸 수 없다."
+_A_BEND_AXIS = f"굽힘 축 — {_alts(PIPE.BEND_AXES)}. bend_radius 와 함께 쓴다."
+_A_WIDTH = (f"폭 구속 — {_alts(PIPE.WIDTH_MODES)}. free 는 M_y=0(자유 폭), constrained 는 "
+            f"κ_y=0(구속 폭)이고 **두 경우 답이 다르다** — 실제 지그가 어느 쪽인지 확인할 것.")
+_A_EPSILON0 = "지정 중립면 변형률 [εx, εy, γxy] (무차원) — 자유로 둘 성분은 null 이다. 생략하면 전부 자유다."
+_A_PRESC_LOADS = ('자유 자유도에 걸 단위 폭당 하중 {"N": [...], "M": [...]} — 지정된 자유도의 '
+                  '힘은 반력으로 풀리므로 여기 적지 않는다. 생략하면 0 이다.')
+
+
 def _guarded(fn, payload, **kwargs) -> dict:
     """모든 Tool의 공통 방어선 — 예외를 E501 envelope로 표준화 (stack trace 비노출, §11)."""
     try:
@@ -38,9 +89,13 @@ def _guarded(fn, payload, **kwargs) -> dict:
 
 
 @mcp.tool()
-def analyze_laminate(laminate: dict, include: list[str] | None = None,
-                     neutral_axis_mode: str = "clt_weighted",
-                     include_abd_6x6: bool = False, include_debug: bool = False) -> dict:
+def analyze_laminate(
+    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    include: Annotated[list[str] | None, Field(description=_A_INCLUDE)] = None,
+    neutral_axis_mode: Annotated[str, Field(description=_A_NEUTRAL_AXIS_MODE)] = "clt_weighted",
+    include_abd_6x6: Annotated[bool, Field(description=_A_INCLUDE_ABD_6X6)] = False,
+    include_debug: Annotated[bool, Field(description=_A_INCLUDE_DEBUG)] = False,
+) -> dict:
     """적층 정의를 받아 검증→ABD→중립면→지표를 한 번에 계산한다 (권장 진입점).
 
     laminate: {unit_system: "SI"|"SI_mm", laminae: [{thickness, angle_deg, material}, ...]}.
@@ -188,9 +243,13 @@ def assess_crack_shielding(laminate: dict, target_ply: int, fracture: dict | Non
 
 
 @mcp.tool()
-def recover_ply_stresses(laminate: dict, loads: dict | None = None,
-                         delta_T: float | None = None, detail: str = "auto",
-                         panel: dict | None = None) -> dict:
+def recover_ply_stresses(
+    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    loads: Annotated[dict | None, Field(description=_A_LOADS)] = None,
+    delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
+    detail: Annotated[str, Field(description=_A_DETAIL)] = "auto",
+    panel: Annotated[dict | None, Field(description=_A_PANEL)] = None,
+) -> dict:
     """층별 응력 복원 + (강도 있으면) 파손 판정 — first-ply-failure와 여유율까지.
 
     loads = {"N":[Nx,Ny,Nxy], "M":[Mx,My,Mxy]} (단위 폭당), delta_T [K]를 주면 열하중 중첩
@@ -289,8 +348,13 @@ def compute_interlaminar_stresses(laminate: dict, shear: dict, detail: str = "au
 
 
 @mcp.tool()
-def estimate_fatigue_life(laminate: dict, loads_max: dict, loads_min: dict | None = None,
-                          detail: str = "auto", delta_T: float | None = None) -> dict:
+def estimate_fatigue_life(
+    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    loads_max: Annotated[dict, Field(description=_A_LOADS_MAX)],
+    loads_min: Annotated[dict | None, Field(description=_A_LOADS_MIN)] = None,
+    detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL)] = "auto",
+    delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
+) -> dict:
     """하중 사이클에 대한 ply별 피로 수명(반복 횟수) 추정.
 
     loads_max/loads_min = {"N":[...], "M":[...]} (단위 폭당). loads_min 생략 시 0 → 영-인장(R=0).
@@ -468,10 +532,15 @@ def assess_partial_composite_bending(laminate: dict, span: float,
 
 
 @mcp.tool()
-def solve_prescribed_curvature(laminate: dict, kappa: list | None = None,
-                               bend_radius: float | None = None, bend_axis: str = "x",
-                               width: str = "free", epsilon0: list | None = None,
-                               loads: dict | None = None) -> dict:
+def solve_prescribed_curvature(
+    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    kappa: Annotated[list | None, Field(description=_A_KAPPA)] = None,
+    bend_radius: Annotated[float | None, Field(description=_A_BEND_RADIUS)] = None,
+    bend_axis: Annotated[str, Field(description=_A_BEND_AXIS)] = "x",
+    width: Annotated[str, Field(description=_A_WIDTH)] = "free",
+    epsilon0: Annotated[list | None, Field(description=_A_EPSILON0)] = None,
+    loads: Annotated[dict | None, Field(description=_A_PRESC_LOADS)] = None,
+) -> dict:
     """**변위 제어** — 곡률·굽힘반경을 지정한다. 폴더블·롤투롤·맨드릴 굽힘의 실제 구속이다.
 
     다른 도구는 전부 힘 제어(N/M)라 에이전트가 M = D·κ 지름길을 쓰게 되는데, 비대칭

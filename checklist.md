@@ -153,3 +153,12 @@
 - [x] PC2-04/05/06, DOC-01 문서·경고 정합
 - [x] 테스트 547개 · 결정론 10경로 확인 · 문서 §19.26 · v0.21.0
 - [ ] 배포
+
+## 세션 6 — MCP 인자 설명 (2026-10-31, 포털 B37 §2-1)
+
+- [x] 바꾸기 전 인자 계약 고정본 뜨기 (`tests/fixtures/mcp_arg_contract.json`, main 2d35565)
+- [x] 허용값을 코드 상수로 올리기 (DETAIL_MODES · FATIGUE_DETAIL_MODES · BEND_AXES · WIDTH_MODES)
+- [x] 도구 넷 · 인자 22개에 inputSchema description (Annotated + Field)
+- [x] 시험 — 설명 빠짐 0 · 인자 계약 불변 · 허용값이 상수와 일치 (`tests/test_mcp_arg_descriptions.py`)
+- [x] 전체 회귀 581개 통과 · 응답 결정론 불변
+- [ ] dev SIF 교체 후 게이트웨이 `/tools-map` arg_scores 확인 (described ≥ 22, 넷이 worst 에 없음)

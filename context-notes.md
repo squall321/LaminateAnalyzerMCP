@@ -523,3 +523,27 @@ OCA/유리)이 계면 둘인데 6.6~15배 비보수. ② 횡전단 보정을 CLT
 **방법론.** 이번엔 결함마다 **독립 유한요소**를 세워 대조했다(부분상호작용 FE:
 층별 축변위 + 공유 처짐 + 분포 전단스프링). 폐형해 환원·불변성·물리 상한과 함께
 네 축으로 고정한다. 수식을 바꿀 때 극한 두 개로는 부족하다는 §18.2·PC-01 교훈의 연장이다.
+
+## MCP 인자 설명 (2026-10-31, 포털 B37 §2-1)
+
+포털이 청한 것은 절차 씨앗이 쓰는 도구 넷(`analyze_laminate` · `recover_ply_stresses` ·
+`estimate_fatigue_life` · `solve_prescribed_curvature`)의 최상위 인자 22개에 inputSchema
+`description` 한 줄씩이다. 게이트웨이 점수판은 `properties` 의 **맨 위 키**만 세고 객체 안으로
+내려가지 않으므로, `app/schemas.py` 의 칸별 설명(머리 주석이 '필드 description이 곧 에이전트용
+문서' 라 적은 그것)은 `laminate: dict` 벽에 막혀 0 으로 세어졌다.
+
+**`dict` 를 pydantic 모델로 바꾸지 않았다**(요청 §5 금지). 바꾸면 검증이 FastMCP 로 앞당겨져
+지금의 `_guarded` E-코드 봉투가 MCP 검증 오류로 바뀐다 — 그건 따로 정할 일이다.
+
+**허용값을 손으로 적지 않은 것이 실제로 결함을 막았다.** `detail` 을 양쪽에 같은 값으로 적으려
+했는데 코드를 보니 `recover_ply_stresses` 는 `("auto","full","summary")`, `estimate_fatigue_life`
+는 `("auto","full")` 로 **다르다**. 한 상수를 둘에 썼다면 피로 쪽 설명이 거짓이 됐다. 그래서
+`DETAIL_MODES` · `FATIGUE_DETAIL_MODES` 를 따로 두고 시험이 둘을 맞댄다.
+
+**건드리지 않은 중복 하나.** `run_interlaminar`(pipeline.py:1593)도 `("auto","full")` 리터럴을
+쓴다 — 요청 범위 밖 도구라 상수로 돌리지 않았다. 그 도구에 설명을 달 때 함께 정리할 자리다.
+
+**인자 계약 고정본.** 설명을 달기 **전** main 2d35565 에서 형 · 기본값 · 필수 · 순서를 떠
+`tests/fixtures/mcp_arg_contract.json` 에 두었다. 리스크 앱 `ae4af1d` 가 같은 방식을 썼고,
+'설명만 달았다' 를 기계가 지키게 하는 유일한 길이다. 고정본이 설명 없는 판에서 떠졌는지도
+시험이 확인한다(`has_description` 이 전부 거짓).

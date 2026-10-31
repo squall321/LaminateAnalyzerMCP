@@ -1,115 +1,14 @@
 {
   "version": "1.0",
-  "enabled": true,
+  "enabled": false,
   "teamName": "",
   "feature": "LaminateAnalyzerMCP",
   "pdcaPhase": "do",
   "orchestrationPattern": "leader",
   "ctoAgent": "opus",
   "startedAt": "2026-08-29T03:29:27.871Z",
-  "lastUpdated": "2026-08-29T04:23:38.443Z",
-  "teammates": [
-    {
-      "name": "a5e8a85ecca9c702e",
-      "role": "workflow-subagent",
-      "model": "sonnet",
-      "status": "completed",
-      "currentTask": null,
-      "taskId": null,
-      "startedAt": "2026-08-29T03:29:27.871Z",
-      "lastActivityAt": "2026-08-29T03:31:53.841Z"
-    },
-    {
-      "name": "af5c3806d4028594c",
-      "role": "workflow-subagent",
-      "model": "sonnet",
-      "status": "completed",
-      "currentTask": null,
-      "taskId": null,
-      "startedAt": "2026-08-29T03:29:29.514Z",
-      "lastActivityAt": "2026-08-29T03:31:39.982Z"
-    },
-    {
-      "name": "a00991e3b645951de",
-      "role": "workflow-subagent",
-      "model": "sonnet",
-      "status": "completed",
-      "currentTask": null,
-      "taskId": null,
-      "startedAt": "2026-08-29T03:30:29.557Z",
-      "lastActivityAt": "2026-08-29T03:34:30.278Z"
-    },
-    {
-      "name": "a917fd0110f16b0a7",
-      "role": "workflow-subagent",
-      "model": "sonnet",
-      "status": "completed",
-      "currentTask": null,
-      "taskId": null,
-      "startedAt": "2026-08-29T03:30:29.763Z",
-      "lastActivityAt": "2026-08-29T03:33:43.972Z"
-    },
-    {
-      "name": "a9842a9e834c7ada9",
-      "role": "workflow-subagent",
-      "model": "sonnet",
-      "status": "completed",
-      "currentTask": null,
-      "taskId": null,
-      "startedAt": "2026-08-29T03:30:29.806Z",
-      "lastActivityAt": "2026-08-29T03:33:51.887Z"
-    },
-    {
-      "name": "a2aee2f6d72935884",
-      "role": "workflow-subagent",
-      "model": "sonnet",
-      "status": "completed",
-      "currentTask": null,
-      "taskId": null,
-      "startedAt": "2026-08-29T03:30:29.824Z",
-      "lastActivityAt": "2026-08-29T03:33:17.604Z"
-    },
-    {
-      "name": "a6e4f816357535d87",
-      "role": "workflow-subagent",
-      "model": "sonnet",
-      "status": "completed",
-      "currentTask": null,
-      "taskId": null,
-      "startedAt": "2026-08-29T03:30:29.944Z",
-      "lastActivityAt": "2026-08-29T03:34:55.987Z"
-    },
-    {
-      "name": "a69388c0dd7750e6b",
-      "role": "workflow-subagent",
-      "model": "sonnet",
-      "status": "completed",
-      "currentTask": null,
-      "taskId": null,
-      "startedAt": "2026-08-29T03:30:29.945Z",
-      "lastActivityAt": "2026-08-29T03:32:45.052Z"
-    },
-    {
-      "name": "a40012a7ff8718951",
-      "role": "workflow-subagent",
-      "model": "sonnet",
-      "status": "completed",
-      "currentTask": null,
-      "taskId": null,
-      "startedAt": "2026-08-29T03:30:29.948Z",
-      "lastActivityAt": "2026-08-29T03:33:13.880Z"
-    },
-    {
-      "name": "a3a65527ff3e41a01",
-      "role": "workflow-subagent",
-      "model": "sonnet",
-      "status": "completed",
-      "currentTask": null,
-      "taskId": null,
-      "startedAt": "2026-08-29T03:31:16.004Z",
-      "lastActivityAt": "2026-08-29T03:48:17.277Z"
-    }
-  ],
+  "lastUpdated": "2026-08-29T05:15:20.848Z",
+  "teammates": [],
   "progress": {
     "totalTasks": 0,
     "completedTasks": 0,

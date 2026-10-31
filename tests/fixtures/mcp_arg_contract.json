@@ -1,0 +1,272 @@
+{
+ "analyze_laminate": {
+  "order": [
+   "laminate",
+   "include",
+   "neutral_axis_mode",
+   "include_abd_6x6",
+   "include_debug"
+  ],
+  "required": [
+   "laminate"
+  ],
+  "args": {
+   "laminate": {
+    "type": "object",
+    "anyOf": null,
+    "default": "<<none>>",
+    "has_description": false
+   },
+   "include": {
+    "type": null,
+    "anyOf": [
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "has_description": false
+   },
+   "neutral_axis_mode": {
+    "type": "string",
+    "anyOf": null,
+    "default": "clt_weighted",
+    "has_description": false
+   },
+   "include_abd_6x6": {
+    "type": "boolean",
+    "anyOf": null,
+    "default": false,
+    "has_description": false
+   },
+   "include_debug": {
+    "type": "boolean",
+    "anyOf": null,
+    "default": false,
+    "has_description": false
+   }
+  }
+ },
+ "recover_ply_stresses": {
+  "order": [
+   "laminate",
+   "loads",
+   "delta_T",
+   "detail",
+   "panel"
+  ],
+  "required": [
+   "laminate"
+  ],
+  "args": {
+   "laminate": {
+    "type": "object",
+    "anyOf": null,
+    "default": "<<none>>",
+    "has_description": false
+   },
+   "loads": {
+    "type": null,
+    "anyOf": [
+     {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "has_description": false
+   },
+   "delta_T": {
+    "type": null,
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "has_description": false
+   },
+   "detail": {
+    "type": "string",
+    "anyOf": null,
+    "default": "auto",
+    "has_description": false
+   },
+   "panel": {
+    "type": null,
+    "anyOf": [
+     {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "has_description": false
+   }
+  }
+ },
+ "estimate_fatigue_life": {
+  "order": [
+   "laminate",
+   "loads_max",
+   "loads_min",
+   "detail",
+   "delta_T"
+  ],
+  "required": [
+   "laminate",
+   "loads_max"
+  ],
+  "args": {
+   "laminate": {
+    "type": "object",
+    "anyOf": null,
+    "default": "<<none>>",
+    "has_description": false
+   },
+   "loads_max": {
+    "type": "object",
+    "anyOf": null,
+    "default": "<<none>>",
+    "has_description": false
+   },
+   "loads_min": {
+    "type": null,
+    "anyOf": [
+     {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "has_description": false
+   },
+   "detail": {
+    "type": "string",
+    "anyOf": null,
+    "default": "auto",
+    "has_description": false
+   },
+   "delta_T": {
+    "type": null,
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "has_description": false
+   }
+  }
+ },
+ "solve_prescribed_curvature": {
+  "order": [
+   "laminate",
+   "kappa",
+   "bend_radius",
+   "bend_axis",
+   "width",
+   "epsilon0",
+   "loads"
+  ],
+  "required": [
+   "laminate"
+  ],
+  "args": {
+   "laminate": {
+    "type": "object",
+    "anyOf": null,
+    "default": "<<none>>",
+    "has_description": false
+   },
+   "kappa": {
+    "type": null,
+    "anyOf": [
+     {
+      "items": {},
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "has_description": false
+   },
+   "bend_radius": {
+    "type": null,
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "has_description": false
+   },
+   "bend_axis": {
+    "type": "string",
+    "anyOf": null,
+    "default": "x",
+    "has_description": false
+   },
+   "width": {
+    "type": "string",
+    "anyOf": null,
+    "default": "free",
+    "has_description": false
+   },
+   "epsilon0": {
+    "type": null,
+    "anyOf": [
+     {
+      "items": {},
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "has_description": false
+   },
+   "loads": {
+    "type": null,
+    "anyOf": [
+     {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "has_description": false
+   }
+  }
+ }
+}

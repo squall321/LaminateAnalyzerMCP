@@ -18,6 +18,12 @@ from app.solver import response as RESP
 
 VALID_INCLUDE = ("abd", "neutral_axis", "indices")
 NA_MODES = ("clt_weighted", "beam_equivalent")
+# detail 의 허용값 — 도구마다 다르다. 응력 복원은 summary 까지 받고 피로는 받지 않는다.
+# MCP 인자 설명이 이 상수를 읽는다(포털 B37 요청: 허용값을 설명에 손으로 옮기지 않는다).
+DETAIL_MODES = ("auto", "full", "summary")
+FATIGUE_DETAIL_MODES = ("auto", "full")
+BEND_AXES = ("x", "y")
+WIDTH_MODES = ("free", "constrained")
 
 _AXIS_DEF = {
     "clt_weighted": "Q̄11(x)/Q̄22(y) 가중 도심 — B11/A11, B22/A22와 동치. 방향 분리 근사(커플링 미반영)",
@@ -994,7 +1000,7 @@ def run_ply_stresses(payload, loads=None, delta_t=None, detail: str = "auto",
                 fpf = (worst_here[0], k, worst_here[1], worst_here[2]["governing_mode"])
         plies_out.append(row)
 
-    if detail not in ("auto", "full", "summary"):
+    if detail not in DETAIL_MODES:
         return ENV.build(data=None, errors=[item("E100", field="detail",
                                                  detail="detail은 auto|full|summary 중 하나여야 합니다")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
@@ -1703,7 +1709,7 @@ def run_fatigue(payload, loads_max, loads_min=None, detail: str = "auto", delta_
         return ENV.build(data=None, errors=errors, warnings=warnings, payload=payload,
                          unit_system=payload.get("unit_system") if isinstance(payload, dict) else None,
                          include_debug=include_debug, t0=t0)
-    if detail not in ("auto", "full"):
+    if detail not in FATIGUE_DETAIL_MODES:
         return ENV.build(data=None, errors=[item("E100", field="detail",
                                                  detail="detail은 auto|full 중 하나여야 합니다")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
@@ -3227,9 +3233,9 @@ def run_prescribed_curvature(payload, kappa=None, bend_radius=None, bend_axis: s
         return out, None
 
     err = None
-    if bend_axis not in ("x", "y"):
+    if bend_axis not in BEND_AXES:
         err = item("E100", field="bend_axis", detail="bend_axis는 'x' 또는 'y' 여야 합니다")
-    elif width not in ("free", "constrained"):
+    elif width not in WIDTH_MODES:
         err = item("E100", field="width",
                    detail="width는 'free'(M_y=0, 자유 폭) 또는 'constrained'(κ_y=0, 구속 폭) "
                           "여야 합니다 — 두 경우 답이 다릅니다(실측 9.6% 차이)")
@@ -4449,7 +4455,7 @@ def run_stress_relaxation(payload, times_s, kappa=None, bend_radius=None,
                                                         "상태에서만 의미가 있습니다")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
-    if width not in ("free", "constrained") or bend_axis not in ("x", "y"):
+    if width not in WIDTH_MODES or bend_axis not in BEND_AXES:
         return ENV.build(data=None, errors=[item("E100", field="width/bend_axis",
                                                  detail="width는 free|constrained, bend_axis는 x|y")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,

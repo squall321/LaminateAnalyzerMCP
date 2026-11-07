@@ -1256,22 +1256,33 @@ def _check_ritz_loads(loads, load_ratio, applied_Nx, boundary):
                            "말하는 방식이 둘이면 어느 쪽이 참인지 응답에서 알 수 없습니다. "
                            "전단이 없으면 load_ratio 를, 있으면 loads 를 쓰세요")
     from app.solver import plate_navier as NAV
-    if NAV.normalize_boundary(boundary) != ("SS", "SS"):
+    if NAV.normalize_boundary(boundary) not in (("SS", "SS"), ("CC", "CC")):
         return item("E100", field="boundary",
-                    detail="전단·조합하중 경로는 4변 단순지지(SSSS)만 지원합니다 — 다항 Ritz 의 "
-                           "이중사인 기저가 단순지지 경계를 만족시키기 때문입니다. 고정단 전단 "
-                           "좌굴은 고정보 함수 기저가 필요하고 아직 넣지 않았습니다(없는 답을 "
-                           "만들지 않습니다)")
+                    detail="전단·조합하중 경로는 4변 단순지지(SSSS)와 4변 고정단(CCCC)만 "
+                           "지원합니다 — 각각 이중사인 기저와 cos 차 기저가 그 경계를 정확히 "
+                           "만족시킵니다(§22·§24). **혼합 경계**(CS·SSCC 등)는 한 변이 단순지지, "
+                           "다른 변이 고정단인 기저가 필요하고 아직 넣지 않았습니다 — 없는 답을 "
+                           "만들지 않습니다. 압축만이면 boundary·load_ratio 로 1항 Ritz 경로를 "
+                           "쓸 수 있습니다(상계라 비보수임을 W130 으로 알립니다)")
     return None
 
 
 def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                             boundary, warnings, include_debug, t0) -> dict:
     """전단·조합하중 좌굴 응답 (§22). λ 는 하중 집합의 배수다 — 1 보다 작으면 이미 좌굴."""
+    from app.solver import plate_navier as NAV
     from app.solver import plate_ritz as RITZ
     to_si = units.TO_SI[si.unit_system]["load_n"]
     nx, ny, nxy = (float(loads.get(k, 0.0)) for k in RITZ_LOAD_KEYS)
-    res = RITZ.buckling_multiplier(D_use, a, b, nx * to_si, ny * to_si, nxy * to_si)
+    clamped = NAV.normalize_boundary(boundary) == ("CC", "CC")
+
+    def _solve(sx, sy, sxy):
+        """경계에 맞는 기저로 푼다 — 고정단은 cos 차 기저다(§24)."""
+        if clamped:
+            return RITZ.clamped_multiplier(D_use, a, b, sx, sy, sxy)
+        return RITZ.buckling_multiplier(D_use, a, b, sx, sy, sxy)
+
+    res = _solve(nx * to_si, ny * to_si, nxy * to_si)
     if res is None or res.get("positive") is None:
         return ENV.build(data=None, errors=[item("E100", field="loads",
                                                  detail="이 하중 집합에서는 좌굴 고유값이 없습니다 — "
@@ -1287,6 +1298,7 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
     pos = res["positive"]
     data = {
         "method": "ritz_multi_term",
+        "basis": ("clamped_cos_difference" if clamped else "double_sine"),
         "boundary": boundary,
         "loads_in": {k: float(loads.get(k, 0.0)) for k in RITZ_LOAD_KEYS},
         "critical": {
@@ -1316,7 +1328,7 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
     }
     # 전단 부호가 갈리는지 — 압축이 섞여 있으면 Nxy 만 뒤집어 한 번 더 푼다
     if nxy != 0.0 and (nx != 0.0 or ny != 0.0):
-        flip = RITZ.buckling_multiplier(D_use, a, b, nx * to_si, ny * to_si, -nxy * to_si)
+        flip = _solve(nx * to_si, ny * to_si, -nxy * to_si)
         if flip is not None and flip.get("positive"):
             fm = flip["positive"]["multiplier"]
             data["shear_sign_reversed"] = {
@@ -1366,7 +1378,10 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
         inv_a = 1.0 / units.FROM_SI[si.unit_system]["A"]
         twisted = float(D_use[0, 2]) != 0.0 or float(D_use[1, 2]) != 0.0
         a55_si, a44_si = flex["A55"] * inv_a, flex["A44"] * inv_a
-        if twisted:
+        if clamped:
+            # 고정단 기저의 FSDT 는 넣지 않았다 — 회전(φ)도 고정단 기저로 전개해야 한다
+            fs = None
+        elif twisted:
             # 커플링이 회전(φ) 블록에서 모드를 묶으므로 **3MN 결합 풀이**다(§23.4)
             cp = RITZ.fsdt_coupled_multiplier(D_use, a55_si, a44_si, a, b,
                                               nx * to_si, ny * to_si, nxy * to_si)
@@ -1415,15 +1430,22 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                                             f"({pos['multiplier']/fsm:.3g}배). critical.multiplier "
                                             f"는 고전 판이론 값이라 그만큼 비보수다 — 판정에는 "
                                             f"governing_multiplier 를 쓸 것"))
-        if twisted and not data.get("transverse_shear_fsdt") and flex.get("buckling_factor"):
-            # 결합 풀이가 실패한 자리만 — 방향은 확실하므로 지시값이라도 낸다
+        if not data.get("transverse_shear_fsdt") and flex.get("buckling_factor"):
+            # 고정단이거나 결합 풀이가 실패한 자리 — 방향은 확실하므로 지시값이라도 낸다
             ind = pos["multiplier"] * flex["buckling_factor"]
             data["transverse_shear_fsdt"] = {
                 "multiplier": ind, "loads": _scaled(ind), "exact": False,
-                "definition": ("3MN 결합 풀이가 고유값을 찾지 못해 모드별 FSDT/CPT 강성비를 "
-                               "걸어 **보수 쪽으로만** 쓴 지시값이다"),
+                "definition": (("고정단 기저의 FSDT 는 넣지 않았다 — 회전(φ)도 고정단 기저로 "
+                                "전개해야 한다. 모드별 FSDT/CPT 강성비를 걸어 **보수 쪽으로만** "
+                                "쓴 지시값이다")
+                               if clamped else
+                               ("3MN 결합 풀이가 고유값을 찾지 못해 모드별 FSDT/CPT 강성비를 "
+                                "걸어 **보수 쪽으로만** 쓴 지시값이다")),
             }
-        note = ("D16/D26 ≠ 0 이라 **3MN 결합 풀이**로 푼다 — 굽힘-비틀림 커플링이 회전(φ)의 "
+        note = ("고정단 기저의 FSDT 는 담지 않았다 — transverse_shear_fsdt 는 강성비를 "
+                "걸어 보수 쪽으로만 쓴 지시값이다(exact: false)"
+                if clamped else
+                "D16/D26 ≠ 0 이라 **3MN 결합 풀이**로 푼다 — 굽힘-비틀림 커플링이 회전(φ)의 "
                 "비틀림 곡률로 모드 사이를 묶어 모드별 축약이 성립하지 않는다(§23.4)"
                 if twisted else
                 "FSDT 는 transverse_shear_fsdt 에 **정확히** 들어 있다(D16=D26=0 이라 전단 "
@@ -1531,8 +1553,11 @@ def run_buckling(payload, panel, load_ratio: float = 0.0, applied_Nx=None,
                              detail="단순지지 외 경계는 폐형해가 없어 1항 Rayleigh–Ritz 로 푼다 — "
                                     "**상계**라 N_cr 을 과대평가한다. 등방 정사각 실측 오차: "
                                     "CCCC +6.6%(k=10.74 vs 10.07), SSCC +11.6%(7.78 vs 6.97). "
-                                    "혼합 경계일수록 오차가 커진다. boundary='SSSS' 값을 하한으로 "
-                                    "함께 보아 참값을 감쌀 것"))
+                                    "혼합 경계일수록 오차가 커진다. **4변 고정단(CCCC)이면 "
+                                    "loads={\"Nx\":…} 로 불러 다항 고정단 기저로 정확히 풀 수 "
+                                    "있다**(§24 — 실측 k=10.0767, 문헌 10.07). 혼합 경계는 아직 "
+                                    "기저가 없으니 boundary='SSSS' 값을 하한으로 함께 보아 참값을 "
+                                    "감쌀 것"))
     f = units.FROM_SI[si.unit_system]
     data = {
         "N_cr": res["N_cr"] * f["A"],

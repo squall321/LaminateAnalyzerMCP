@@ -1,7 +1,7 @@
 schema_version: 2
 id: laminate_analyzer_mcp
 name: Laminate Analyzer MCP
-version: 0.27.0
+version: 0.28.0
 owner: cae-automation
 status: beta
 app_type: web_app
@@ -81,6 +81,13 @@ description: |
     D16/D26 블록은 문헌값이 없어 에너지 직접 적분으로 검산했다(교차 블록에 2배를 넣어
     3.5% 틀렸던 것을 그 시험이 잡았다). 전단 두 부호 모두 FSDT 로 푼다 — 약한 쪽에
     보정을 안 걸면 지배값이 3.9% 비보수다.
+  - 고정단 전단 §24: compute_buckling(loads=…, boundary='clamped') 가 풀린다(전에는
+    E100). 기저는 cos((m−1)πx/L) − cos((m+1)πx/L) 로 양단 w=w′=0 을 만족하고 대칭·
+    반대칭이 번갈아 나온다 — `1 − cos(2mπx/L)` 처럼 대칭만 모으면 ∫X′X=0 이라 전단에
+    눈이 먼다. 검증: CCCC 압축 k=10.0767(문헌 10.07) · 전단 k_s=14.651(문헌 14.58~14.71,
+    상계라 참값은 아래) · 무한띠 9.062(문헌 8.98). 같은 조립을 사인 기저로 부르면 §22
+    커널과 1e-9 일치한다(거울 시험). **기존 1항 고정단 경로는 1.066배 비보수**이고 그
+    경고가 이제 정확한 경로를 이름으로 가리킨다. 혼합 경계와 고정단 FSDT 는 담지 않았다.
   - 지배 파손모드 게이트: 압축 하중에 panel 을 주면 강도·좌굴 여유를 같은 척도로 정렬해
     governing_mode 를 알려준다(실측 410배 모순 봉쇄). 열해석은 N^T 를 노출하고 면내 구속 시
     좌굴 여유·ΔT_cr 을 함께 낸다. compute_buckling·compute_natural_frequencies 는

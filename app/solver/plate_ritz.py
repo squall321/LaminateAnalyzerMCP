@@ -277,6 +277,157 @@ def fsdt_coupled_multiplier(Dm: np.ndarray, a55: float, a44: float, a: float, b:
     return out
 
 
+# ── 고정단 기저 (계획서 §24) ─────────────────────────────────────────────────
+# X_m = cos((m−1)πx/L) − cos((m+1)πx/L) 는 양단에서 w=0·w′=0 을 만족하고 **대칭과 반대칭이
+# 번갈아** 나온다(m=1 대칭, m=2 반대칭, …). 전단 좌굴은 대각 주름이라 반대칭 모드가 없으면
+# 보이지 않는다 — `1 − cos(2mπx/L)` 처럼 대칭만 모은 기저는 `∫X′X = 0` 이라 **전단에 눈이
+# 먼다**(1항 Ritz 와 같은 실패다).
+BASIS_SIMPLE = "simply_supported"
+BASIS_CLAMPED = "clamped"
+
+
+def _harmonics(m: int, basis: str) -> tuple[tuple[float, int, str], ...]:
+    """기저 함수를 (계수, 조화수, sin|cos) 합으로 돌려준다."""
+    if basis == BASIS_CLAMPED:
+        return ((1.0, m - 1, "cos"), (-1.0, m + 1, "cos"))
+    return ((1.0, m, "sin"),)
+
+
+def _derive(coeff: float, k: float, kind: str, order: int) -> tuple[float, str]:
+    """cos → −k·sin → −k²·cos ; sin → k·cos → −k²·sin"""
+    for _ in range(order):
+        if kind == "cos":
+            coeff, kind = -coeff * k, "sin"
+        else:
+            coeff, kind = coeff * k, "cos"
+    return coeff, kind
+
+
+def _int_cc(i: int, j: int, length: float) -> float:
+    if i == j == 0:
+        return length
+    return length / 2.0 if i == j else 0.0
+
+
+def _int_ss(i: int, j: int, length: float) -> float:
+    return length / 2.0 if (i == j and i > 0) else 0.0
+
+
+def _int_sc(i: int, j: int, length: float) -> float:
+    """∫₀^L sin(iπx/L)cos(jπx/L)dx — i+j 가 홀수일 때만 살아난다."""
+    if i == 0 or (i + j) % 2 == 0:
+        return 0.0
+    return (length / np.pi) * 2.0 * i / (i * i - j * j)
+
+
+def _pair(hm, hp, length: float, d_m: int, d_p: int) -> float:
+    total = 0.0
+    for c_m, i_m, t_m in hm:
+        for c_p, i_p, t_p in hp:
+            k_m, k_p = i_m * np.pi / length, i_p * np.pi / length
+            a_m, s_m = _derive(c_m, k_m, t_m, d_m)
+            a_p, s_p = _derive(c_p, k_p, t_p, d_p)
+            if s_m == "cos" and s_p == "cos":
+                val = _int_cc(i_m, i_p, length)
+            elif s_m == "sin" and s_p == "sin":
+                val = _int_ss(i_m, i_p, length)
+            elif s_m == "sin":
+                val = _int_sc(i_m, i_p, length)
+            else:
+                val = _int_sc(i_p, i_m, length)
+            total += a_m * a_p * val
+    return total
+
+
+def _axis_matrices(terms: int, length: float, basis: str) -> dict[tuple[int, int], np.ndarray]:
+    """한 방향의 1차원 적분 행렬들 — (미분차수_좌, 미분차수_우) 로 꺼낸다."""
+    hs = [_harmonics(m, basis) for m in range(1, terms + 1)]
+    out: dict[tuple[int, int], np.ndarray] = {}
+    for dl, dr in ((0, 0), (1, 1), (2, 2), (2, 0), (1, 0), (2, 1)):
+        out[(dl, dr)] = np.array(
+            [[_pair(hs[i], hs[j], length, dl, dr) for j in range(terms)]
+             for i in range(terms)])
+    return out
+
+
+def basis_matrices(Dm: np.ndarray, a: float, b: float, m_terms: int, n_terms: int,
+                   nx: float, ny: float, nxy: float,
+                   basis: str) -> tuple[np.ndarray, np.ndarray]:
+    """일반 기저(단순지지·고정단)의 CPT 강성·기하 행렬.
+
+    기저를 바꿔도 조립은 같다 — 1차원 적분 행렬의 Kronecker 곱이다. 단순지지 기저로 부르면
+    §22 의 `stiffness`/`geometric` 과 **같은 값**이 나온다(시험이 그것을 본다). 그래서 고정단을
+    위해 물리를 다시 쓰지 않는다.
+    """
+    d11, d12, d16 = float(Dm[0, 0]), float(Dm[0, 1]), float(Dm[0, 2])
+    d22, d26 = float(Dm[1, 1]), float(Dm[1, 2])
+    d66 = float(Dm[2, 2])
+    ax = _axis_matrices(m_terms, a, basis)
+    by = _axis_matrices(n_terms, b, basis)
+    k = (d11 * np.kron(ax[(2, 2)], by[(0, 0)])
+         + d22 * np.kron(ax[(0, 0)], by[(2, 2)])
+         + d12 * (np.kron(ax[(2, 0)], by[(2, 0)].T)
+                  + np.kron(ax[(2, 0)].T, by[(2, 0)]))
+         + 4.0 * d66 * np.kron(ax[(1, 1)], by[(1, 1)])
+         + 4.0 * d16 * np.kron(ax[(2, 1)], by[(1, 0)].T)
+         + 4.0 * d26 * np.kron(ax[(1, 0)].T, by[(2, 1)]))
+    g = nx * np.kron(ax[(1, 1)], by[(0, 0)]) + ny * np.kron(ax[(0, 0)], by[(1, 1)])
+    if nxy != 0.0:
+        shear = 2.0 * nxy * np.kron(ax[(1, 0)], by[(1, 0)].T)
+        g = g + 0.5 * (shear + shear.T)
+    return 0.5 * (k + k.T), 0.5 * (g + g.T)
+
+
+def clamped_multiplier(Dm: np.ndarray, a: float, b: float,
+                       nx: float, ny: float, nxy: float) -> dict | None:
+    """4변 고정단(CCCC) 다항 Ritz 좌굴 배수 — 두 격자로 수렴까지 낸다 (§24).
+
+    검증 — 등방 정사각 압축 k → **10.07**(문헌), 전단 k_s → 14.65(문헌 14.6~14.71 범위,
+    Ritz 상계라 참값은 이 아래), 고정단 무한띠 전단 k_s → 9.06(문헌 8.98).
+    현재 1항 Ritz 경로는 압축 k=10.74 로 **+6.6% 비보수**였다.
+    """
+    m_c, n_c = term_counts(a, b, RITZ_TERMS_BASE)
+    m_f, n_f = term_counts(a, b, RITZ_PROBE_BASE)
+    res: dict = {"terms": [int(m_f), int(n_f)], "terms_coarse": [int(m_c), int(n_c)],
+                 "dof": int(m_f * n_f), "bound": "upper", "basis": BASIS_CLAMPED,
+                 "truncated": bool(max(m_f, n_f) >= RITZ_TERMS_CAP)}
+    got: dict = {}
+    for tag, (mt, nt) in (("coarse", (m_c, n_c)), ("fine", (m_f, n_f))):
+        k, g = basis_matrices(Dm, a, b, mt, nt, nx, ny, nxy, BASIS_CLAMPED)
+        sol = _solve_pencil(k, g)
+        if sol is None:
+            return None
+        mu, vecs = sol
+        entry = {}
+        for key, mask, pick in (("positive", mu > RITZ_EIG_FLOOR, np.argmax),
+                                ("negative", mu < -RITZ_EIG_FLOOR, np.argmin)):
+            if not mask.any():
+                entry[key] = None
+                continue
+            sel = np.flatnonzero(mask)
+            j = sel[pick(mu[sel])]
+            entry[key] = {"multiplier": float(1.0 / mu[j]),
+                          "mode": list(_dominant_mode(vecs[:, j], mt, nt))}
+        got[tag] = (entry, (mt, nt))
+    fine, (mt_f, nt_f) = got["fine"]
+    coarse, _ = got["coarse"]
+    worst = 0.0
+    for key in ("positive", "negative"):
+        f, c = fine.get(key), coarse.get(key)
+        if f is None:
+            res[key] = None
+            continue
+        gap = abs(f["multiplier"] - c["multiplier"]) / abs(f["multiplier"])
+        worst = max(worst, gap)
+        res[key] = {**f, "multiplier_coarse": c["multiplier"], "convergence_gap": gap,
+                    "mode_at_basis_edge": bool(
+                        f["mode"][0] >= RITZ_EDGE_FRACTION * mt_f
+                        or f["mode"][1] >= RITZ_EDGE_FRACTION * nt_f)}
+    res["convergence_gap"] = worst
+    res["converged"] = bool(worst <= RITZ_CONVERGENCE_WARN)
+    return res
+
+
 def _solve_pencil(k: np.ndarray, g: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     """K A = λ G A 를 표준 대칭 문제로 바꿔 푼다. K 가 양정이 아니면 None."""
     try:

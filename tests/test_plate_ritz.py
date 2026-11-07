@@ -330,7 +330,7 @@ def test_tool_determinism(iso_case):
     ({"loads": {"Nxy": float("inf")}}, "loads.Nxy"),
     ({"loads": {"Nxy": 1.0}, "load_ratio": 0.5}, "loads"),
     ({"loads": {"Nxy": 1.0}, "applied_Nx": 10.0}, "loads"),
-    ({"loads": {"Nxy": 1.0}, "boundary": "clamped"}, "boundary"),
+    ({"loads": {"Nxy": 1.0}, "boundary": "CCSS"}, "boundary"),   # §24 로 CCCC 는 풀린다
     ({"loads": {"Nx": -1.0}}, "loads"),
 ])
 def test_refusals_are_explicit(iso_case, kwargs, field):
@@ -579,3 +579,204 @@ def test_coupled_term_counts_respect_the_dof_cap():
         m, n = R.fsdt_term_counts(a, b, R.RITZ_PROBE_BASE)
         assert 3 * m * n <= R.RITZ_FSDT_DOF_CAP
         assert m >= R.RITZ_FSDT_TERMS_FLOOR and n >= R.RITZ_FSDT_TERMS_FLOOR
+
+
+# ── §24 고정단 기저 (CCCC) ───────────────────────────────────────────────────
+# 문헌 좌굴계수 — 등방 4변 고정단
+K_CC_UNIAXIAL = 10.07        # 정사각 1축 압축
+K_CC_SHEAR_BAND = (14.5, 14.75)   # 정사각 순수 전단 (문헌 보고가 14.58~14.71 로 갈린다)
+K_CC_SHEAR_STRIP = 8.98      # 무한띠 전단
+
+
+def _basis_energy_quad(Dm, a, b, m_terms, n_terms, coeff, nx, ny, nxy, nq, basis):
+    """일반 기저의 에너지를 직접 적분한다 — 조립과 무관한 경로."""
+    d11, d12, d16 = Dm[0, 0], Dm[0, 1], Dm[0, 2]
+    d22, d26 = Dm[1, 1], Dm[1, 2]
+    d66 = Dm[2, 2]
+    x = np.linspace(0.0, a, nq)
+    y = np.linspace(0.0, b, nq)
+    X, Y = np.meshgrid(x, y, indexing="ij")
+
+    def shape(m, order, length, var):
+        out = np.zeros_like(var)
+        for c, i, kind in R._harmonics(m, basis):
+            k = i * np.pi / length
+            amp, got = R._derive(c, k, kind, order)
+            out = out + amp * (np.cos(k * var) if got == "cos" else np.sin(k * var))
+        return out
+
+    wxx = np.zeros_like(X); wyy = np.zeros_like(X); wxy = np.zeros_like(X)
+    wx = np.zeros_like(X); wy = np.zeros_like(X)
+    k = 0
+    for m in range(1, m_terms + 1):
+        for n in range(1, n_terms + 1):
+            c = coeff[k]; k += 1
+            wxx += c * shape(m, 2, a, X) * shape(n, 0, b, Y)
+            wyy += c * shape(m, 0, a, X) * shape(n, 2, b, Y)
+            wxy += c * shape(m, 1, a, X) * shape(n, 1, b, Y)
+            wx += c * shape(m, 1, a, X) * shape(n, 0, b, Y)
+            wy += c * shape(m, 0, a, X) * shape(n, 1, b, Y)
+    u = (d11 * wxx ** 2 + 2 * d12 * wxx * wyy + d22 * wyy ** 2
+         + 4 * d16 * wxx * wxy + 4 * d26 * wyy * wxy + 4 * d66 * wxy ** 2)
+    g = nx * wx ** 2 + ny * wy ** 2 + 2 * nxy * wx * wy
+
+    def area(f):
+        return np.trapezoid(np.trapezoid(f, y, axis=1), x)
+    return 0.5 * area(u), 0.5 * area(g)
+
+
+def test_clamped_basis_satisfies_the_boundary_conditions():
+    """X_m = cos((m−1)πx/L) − cos((m+1)πx/L) 는 양단에서 w=0·w′=0 이다."""
+    length = 2.3
+    for m in range(1, 7):
+        hs = R._harmonics(m, R.BASIS_CLAMPED)
+        for x in (0.0, length):
+            val = sum(c * np.cos(i * np.pi * x / length) for c, i, _ in hs)
+            slope = sum(-c * (i * np.pi / length) * np.sin(i * np.pi * x / length)
+                        for c, i, _ in hs)
+            assert abs(val) < 1e-12, (m, x, val)
+            assert abs(slope) < 1e-12, (m, x, slope)
+
+
+def test_clamped_basis_alternates_symmetry():
+    """**전단은 반대칭 모드가 없으면 보이지 않는다.** m 이 짝수면 반대칭이어야 한다."""
+    length = 1.0
+    xs = np.linspace(0.0, length, 51)
+
+    def shape(m, x):
+        return sum(c * np.cos(i * np.pi * x / length)
+                   for c, i, _ in R._harmonics(m, R.BASIS_CLAMPED))
+    for m in (1, 3, 5):
+        assert np.allclose(shape(m, xs), shape(m, length - xs), atol=1e-12)     # 대칭
+    for m in (2, 4, 6):
+        assert np.allclose(shape(m, xs), -shape(m, length - xs), atol=1e-12)    # 반대칭
+
+
+def test_clamped_basis_has_nonzero_shear_coupling():
+    """대칭만 모은 기저(1 − cos(2mπx/L))는 ∫X′X = 0 이라 전단에 눈이 먼다 — 이 기저는 아니다."""
+    ax = R._axis_matrices(6, 1.0, R.BASIS_CLAMPED)
+    assert np.abs(ax[(1, 0)]).max() > 1e-6
+    # 대칭만 쓰면 전단 결합이 사라진다는 것도 직접 확인한다
+    sym_only = np.array([[R._pair(((1.0, 0, "cos"), (-1.0, 2 * m, "cos")),
+                                  ((1.0, 0, "cos"), (-1.0, 2 * p, "cos")), 1.0, 1, 0)
+                          for p in range(1, 5)] for m in range(1, 5)])
+    assert np.abs(sym_only).max() < 1e-12
+
+
+def test_generic_assembler_reproduces_the_sine_kernel():
+    """**거울 시험** — 일반 조립을 단순지지 기저로 부르면 §22 커널과 같아야 한다.
+
+    같은 물리를 두 곳에서 계산하므로 갈리면 여기서 걸린다.
+    """
+    for Dm in (ISO, ORT, ANI):
+        for a, b in ((1.0, 1.0), (2.5, 1.0)):
+            for loads in ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.4, 0.2, 1.0)):
+                k, g = R.basis_matrices(Dm, a, b, 12, 12, *loads, R.BASIS_SIMPLE)
+                mu, _ = R._solve_pencil(k, g)
+                pos = mu[mu > R.RITZ_EIG_FLOOR]
+                ref = R.critical_multiplier(Dm, a, b, *loads, 12, 12)["positive"]
+                assert 1.0 / pos.max() == pytest.approx(ref["multiplier"], rel=1e-9)
+
+
+@pytest.mark.parametrize("basis", [R.BASIS_SIMPLE, R.BASIS_CLAMPED])
+@pytest.mark.parametrize("Dm", [ISO, ANI])
+def test_generic_assembly_matches_direct_energy_integration(basis, Dm):
+    """새 기저의 에너지 블록은 문헌값이 없다 — 직접 적분이 유일한 검증이다."""
+    a, b, m, n = 1.7, 0.9, 4, 4
+    coeff = np.cos(np.arange(m * n) * 1.31) + 0.17
+    k, g = R.basis_matrices(Dm, a, b, m, n, 1.3, -0.4, 0.9, basis)
+    u_mat = 0.5 * coeff @ k @ coeff
+    g_mat = 0.5 * coeff @ g @ coeff
+    u_q, g_q = _basis_energy_quad(Dm, a, b, m, n, coeff, 1.3, -0.4, 0.9, 1601, basis)
+    assert u_mat == pytest.approx(u_q, rel=1e-6)
+    assert g_mat == pytest.approx(g_q, rel=1e-9)
+
+
+def test_clamped_literature_coefficients():
+    r_ax = R.clamped_multiplier(ISO, 1.0, 1.0, 1.0, 0.0, 0.0)
+    assert _k_s(r_ax["positive"]["multiplier"], 1.0, 1.0) == pytest.approx(
+        K_CC_UNIAXIAL, rel=2e-3)
+    r_sh = R.clamped_multiplier(ISO, 1.0, 1.0, 0.0, 0.0, 1.0)
+    k_s = _k_s(r_sh["positive"]["multiplier"], 1.0, 1.0)
+    assert K_CC_SHEAR_BAND[0] < k_s < K_CC_SHEAR_BAND[1], k_s
+    # 등방이면 전단 두 방향이 같다
+    assert abs(r_sh["negative"]["multiplier"]) == pytest.approx(
+        r_sh["positive"]["multiplier"], rel=1e-10)
+
+
+def test_clamped_shear_descends_toward_the_strip_limit():
+    ks = [_k_s(R.clamped_multiplier(ISO, ar, 1.0, 0.0, 0.0, 1.0)["positive"]["multiplier"],
+               1.0, 1.0) for ar in (1.0, 2.0, 3.0, 5.0, 8.0)]
+    assert all(x > y for x, y in zip(ks, ks[1:])), ks
+    assert ks[-1] == pytest.approx(K_CC_SHEAR_STRIP, rel=0.02)
+
+
+def test_clamped_is_stiffer_than_simply_supported():
+    for loads in ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)):
+        ss = R.buckling_multiplier(ISO, 1.0, 1.0, *loads)["positive"]["multiplier"]
+        cc = R.clamped_multiplier(ISO, 1.0, 1.0, *loads)["positive"]["multiplier"]
+        assert cc > ss * 1.5
+
+
+# ── 도구 경로 ───────────────────────────────────────────────────────────────
+def test_tool_clamped_shear_used_to_be_refused(iso_case):
+    """§24 이전에는 E100 으로 거절했다 — 고정보 함수 기저가 없었기 때문이다."""
+    lam, panel = iso_case
+    env = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0}, boundary="clamped")
+    assert env["status"] in ("ok", "warning")
+    d = env["data"]
+    assert d["basis"] == "clamped_cos_difference"
+    e, nu, h, b = 70000.0, 0.3, 2.0, 200.0
+    d_ref = e * h ** 3 / (12 * (1 - nu ** 2))
+    k_s = _k_s(d["critical"]["multiplier"], b, d_ref)
+    assert K_CC_SHEAR_BAND[0] < k_s < K_CC_SHEAR_BAND[1]
+
+
+def test_tool_multi_term_clamped_beats_the_single_term_path(iso_case):
+    """1항 Ritz 는 상계라 비보수다 — 실측 1.066배."""
+    lam, panel = iso_case
+    multi = srv.compute_buckling(lam, panel, loads={"Nx": 1.0},
+                                 boundary="clamped")["data"]["critical"]["multiplier"]
+    one = srv.compute_buckling(lam, panel, boundary="clamped")["data"]["N_cr"]
+    assert one > multi
+    assert one / multi == pytest.approx(1.066, rel=0.01)
+    # 1항 경고가 정확한 경로를 가리킨다
+    msgs = " ".join(w.get("message", "")
+                    for w in srv.compute_buckling(lam, panel, boundary="clamped")["warnings"])
+    assert "다항 고정단 기저로 정확히" in msgs
+
+
+@pytest.mark.parametrize("boundary", ["CCSS", "CS", "SSCC", "CSCS"])
+def test_tool_refuses_mixed_boundaries_for_shear(iso_case, boundary):
+    """혼합 경계 기저는 없다 — 없는 답을 만들지 않는다."""
+    lam, panel = iso_case
+    env = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0}, boundary=boundary)
+    assert env["status"] == "error"
+    assert env["errors"][0]["code"] == "E100"
+    assert env["errors"][0]["field"] == "boundary"
+
+
+def test_tool_clamped_fsdt_is_marked_indicative(iso_case):
+    """고정단 기저의 FSDT 는 담지 않았다 — 정확하다고 말하지 않는다."""
+    _, panel = iso_case
+    core = {"type": "orthotropic_2d", "E1": 80.0, "E2": 80.0, "G12": 30.0, "nu12": 0.3,
+            "G13": 40.0, "G23": 16.0}
+    face = {"type": "orthotropic_2d", "E1": 70000.0, "E2": 70000.0, "G12": 26000.0,
+            "nu12": 0.33, "G13": 26000.0, "G23": 26000.0}
+    sw = {"unit_system": "SI_mm", "laminae": [
+        {"material": face, "angle_deg": 0.0, "thickness": 0.5},
+        {"material": core, "angle_deg": 0.0, "thickness": 10.0},
+        {"material": face, "angle_deg": 0.0, "thickness": 0.5}]}
+    d = srv.compute_buckling(sw, panel, loads={"Nxy": 1.0}, boundary="clamped")["data"]
+    fs = d["transverse_shear_fsdt"]
+    assert fs["exact"] is False
+    assert "고정단 기저의 FSDT 는 넣지 않았다" in fs["definition"]
+    assert fs["multiplier"] < d["critical"]["multiplier"]
+
+
+def test_tool_clamped_determinism(iso_case):
+    lam, panel = iso_case
+    one, two = (json.dumps(srv.compute_buckling(lam, panel, loads={"Nx": 0.3, "Nxy": 1.0},
+                                                boundary="clamped"),
+                           sort_keys=True, ensure_ascii=False) for _ in range(2))
+    assert one == two

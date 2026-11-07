@@ -685,3 +685,43 @@ requires_fitted_constants` 를 달아 폐형해값과 갈라 보고한다.
 **응력-수명과 다른 질문임을 응답에 적는다.** estimate_fatigue_life·estimate_spectrum_life
 는 Goodman + S-N·Miner 이고 이쪽은 초기 결함을 가정한 손상허용이다. 같은 부품에서 두 답이
 자릿수로 갈릴 수 있고 그때는 짧은 쪽이 지배한다 — `model_split` 필드로 낸다.
+
+## StepForge 형상 연계 (2026-11-07)
+
+사용자가 "StepForge 가 STEP 에서 메시를 짤 수 있으니 특정 위치 분석에 쓰자" 고 했다.
+**메모의 규칙대로 상대 저장소를 먼저 실측했다**(연계 계획 전 실측 확인 — PLAN 보다 코드가 진실).
+
+**전제를 고쳐야 했다.** StepForge 등록 185종에 응력·변형·해석 도구가 **0개다**. 메시는
+짜지만(`remesh_parts`·`mesh_forecast`·`mesh_size_advice`·`part_mesh_map`) 그건 솔버 준비이고
+풀지 않는다. 그러니 거기서 응력을 받아올 수 없다.
+
+**그런데 연계는 이미 살아 있었다 — 내가 몰랐다.** StepForge `docs/REQUEST-stackup-profile.md`
+가 포털 절차 R1(적층 굴곡 수명)이 `bend_profile` 로 형상에서 R·t·w 를 읽어 **이 서버에
+넘기고 2026-09-14 부터 실주행 중**(R 6.0 · t 1.2 · w 40.0, 진리값 일치)이라 적었고,
+`stackup_profile` 은 **이 서버의 `laminate` 인자 모양을 그대로 인용해서** 만들어졌다.
+`for_laminate_analysis` 가 그걸 위한 블록이다.
+
+**실호출로 네 군데가 끊어진 것을 찾았다**(StepForge main 47cd7a1, 포트 9520, a_stack 픽스처).
+앞의 둘은 그쪽이 요청서에 스스로 적어 둔 결손이고(물성·적층각), **`panel` 은 아무도 몰랐던
+것 같다** — 요청서는 `{"Lx": 70, "Ly": 69}` 를 제안했는데 구현은
+`core/profile.py:2409` 의 `{"L1": √outline.area}` 다. 등가 정사각 한 변이라 키도 값도 다르다.
+그대로 넣으면 `compute_buckling` 은 E100 이고 강도 도구는 **GATE-01 경로로 떨어져
+governing_mode 를 못 낸다**(지난주 내가 만든 경고다).
+
+**'보수적' 이라고 적을 수 없었다.** 처음엔 등가 정사각이 보수적일 거라 짐작했는데 면적
+4830 mm² 를 고정해 재 보니 **방향이 도구마다 반대였다.**
+- 좌굴: 등가정사각 N_cr 1445 vs 300×16.1 판 26929 → 18.6배 낮게(보수적)
+- 순응층 게이트: 참 스팬 16.1 을 69.5 로 4.3배 크게 봐 **"5.82배 과대평가" 경고가
+  아예 안 뜬다**(비보수)
+한쪽은 과설계·한쪽은 위험이라 단순 편향보다 나쁘다. 경고 문구와 시험에 그대로 적었다
+(`test_aspect_ratio_loss_direction_really_flips` 가 두 방향을 직접 확인한다).
+
+**intake 는 순수하게 뒀다.** 이 서버는 다른 MCP 를 돌려 부르지 않는다 — 물성은 `materials`
+인자로 받고 에이전트가 MaterialTwin 에서 가져와 넣는다. 수십 개 도구가 다 그 모양이라
+(순수·결정론·네트워크 없음) 여기서 깨면 계약이 무너진다.
+
+**거절을 먼저 설계했다.** 형상이 모르는 것(섬유각·물성)이 빠지면 `ready: false` 와
+`missing[].where` 를 내고 **반쯤 채운 laminate 를 내보내지 않는다.** 반쯤 채운 입력은
+조용히 틀린 답의 출발이고, 그 유형은 GATE-07(문서에 적힌 체인이 실제로 안 통함)에서 겪었다.
+그래서 **만든 laminate 가 실제로 통하는지** 를 시험으로 고정했다
+(`test_produced_laminate_actually_works`, `test_bend_chain_actually_runs`).

@@ -196,3 +196,18 @@
 - [x] 계획서 §20 (A/B/C 등급 구분과 판단 기록) · agent_guide §23 · 매니페스트 42종 · v0.22.0
 - [x] 회귀 905개 통과 · 인자 설명 166/166
 - [ ] 푸시·배포 (포털의 Drive 올리기 알림 대기 — **푸시가 SIF 재빌드를 부른다**)
+
+## 세션 9 — StepForge 형상 연계 (2026-11-07)
+
+실측으로 확인한 것 — StepForge 에 **솔버가 없다**(185종 중 응력·해석 0). 메시는 짜지만
+풀지 않는다. 그런데 **연계는 이미 살아 있었다** — 포털 절차 R1 이 `bend_profile` → 이 서버로
+2026-09-14 부터 실주행 중이고, `stackup_profile` 은 이 서버의 `laminate` 모양을 보고 만들어졌다.
+
+- [x] StepForge 실호출로 `for_laminate_analysis` 모양 확인 (main 47cd7a1, 포트 9520)
+- [x] 끊어진 네 군데 확정 — `angle_deg` 없음 · 물성 없음 · `panel {"L1": √면적}` 키·값 불일치
+- [x] 종횡비 상실의 오차 **방향이 도구마다 반대**임을 실측 (좌굴 보수 18.6배 / 순응층 비보수 5.82배)
+- [x] intake 도구 `build_laminate_from_geometry` — 받거나 거절, 반쯤 채운 laminate 금지
+- [x] 체인 시험 — 만든 laminate 가 compute_buckling·recover_ply_stresses 에 실제로 통함
+- [x] R1 길 시험 — bend_profile → prescribed_curvature → brittle_fracture
+- [x] 회귀 935개 통과 · 인자 설명 171/171
+- [ ] StepForge 에 `outline` 실제 치수(L1·L2) 요청

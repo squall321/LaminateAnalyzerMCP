@@ -1,0 +1,226 @@
+# StepForge 형상 출력 → 이 서버의 laminate 입력 변환 (계획서 §21)
+"""**형상이 아는 것과 모르는 것을 갈라 주는 자리다.**
+
+StepForge(`heax-step_forge`)의 `stackup_profile` 은 이 서버의 `laminate` 인자 모양을
+보고 만들어졌고(그쪽 `docs/REQUEST-stackup-profile.md` §3 이 우리 스키마를 그대로 인용한다),
+`for_laminate_analysis` 블록으로 낸다. 포털 절차 R1 은 `bend_profile` 로 같은 길을 이미
+2026-09-14 부터 돌리고 있다.
+
+그런데 **실호출로 네 군데가 끊어져 있는 것을 확인했다**(2026-11-07, StepForge main 47cd7a1).
+
+| 이 서버가 받는 것 | StepForge 실측 | 처분 |
+|---|---|---|
+| `laminae[].thickness` | `thickness` | 그대로 쓴다 |
+| `laminae[].angle_deg` | **없음** | 형상이 알 수 없다(섬유각은 공정 스펙) — 받거나 거절 |
+| `laminae[].material` | `material_name`(실측 null) | 받거나 거절 — 물성은 형상에 없다 |
+| `panel {Lx, Ly}` | `{"L1": √area}` | 등가 정사각 — 종횡비를 잃었다고 **크게** 알린다 |
+
+**등가 정사각의 오차 방향은 도구마다 반대다.** 면적 4830 mm² 를 고정해 실측했다.
+
+- 좌굴: 등가정사각 N_cr 1445 vs 실제 300×16.1 판 26929 → **18.6배 낮게**(보수적)
+- 순응층 게이트: 참 스팬 16.1 인데 69.5 로 4.3배 크게 보니 합성도가 높아 보여
+  **CLT 과대비를 작게** 낸다 → 실제로 "5.82배 과대평가" 경고가 뜨는 판이
+  등가정사각에서는 **경고가 아예 안 뜬다**(비보수)
+
+그래서 '보수적이다' 라고 적을 수 없다. 한쪽은 과설계, 한쪽은 위험이라고 적는다.
+
+**이 모듈은 순수하다.** 다른 MCP 를 돌려 부르지 않는다 — 물성은 인자로 받고, 에이전트가
+MaterialTwin 에서 가져와 넣는다. 이 서버 전체가 그 모양이다(순수·결정론·네트워크 없음).
+"""
+from __future__ import annotations
+
+# 형상이 원리적으로 알 수 없는 것 — 받지 못하면 laminate 를 완성하지 않는다
+GEOMETRY_CANNOT_KNOW = {
+    "angle_deg": ("섬유 적층각 — 형상에 없다(공정 스펙이다). 등방 층은 0 으로 둬도 "
+                  "무해하지만 직교이방 층은 반드시 받아야 한다"),
+    "material_properties": ("E·ν·강도·피로 — 형상에 없다. MaterialTwin "
+                            "(mcp__materialtwin__get_material_properties)에서 받아 "
+                            "materials 인자로 넣는다"),
+}
+# 층 사이 간극이 이 비율(층 두께 대비)을 넘으면 '붙어 있다' 고 보기 어렵다
+GAP_RATIO_WARN = 0.01
+
+
+def _as_block(stackup: dict) -> dict | None:
+    """전체 stackup_profile 응답이든 for_laminate_analysis 블록이든 받아 블록을 낸다."""
+    if not isinstance(stackup, dict):
+        return None
+    if "laminae" in stackup and "unit_system" in stackup:
+        return stackup                       # 이미 블록이다
+    blk = stackup.get("for_laminate_analysis")
+    return blk if isinstance(blk, dict) else None
+
+
+def normalize_panel(block: dict, override: dict | None) -> dict:
+    """panel 을 {Lx, Ly} 로 정규화한다. 무엇으로 정했는지와 무엇을 잃었는지 함께 낸다."""
+    if isinstance(override, dict) and len(override) == 2:
+        keys = set(override)
+        if keys == {"Lx", "Ly"}:
+            return {"panel": {"Lx": float(override["Lx"]), "Ly": float(override["Ly"])},
+                    "source": "explicit", "aspect_ratio_known": True}
+        if keys == {"L1", "L2"}:
+            return {"panel": {"Lx": float(override["L1"]), "Ly": float(override["L2"])},
+                    "source": "explicit_L1_L2", "aspect_ratio_known": True}
+    raw = block.get("panel")
+    if not isinstance(raw, dict):
+        return {"panel": None, "source": "absent", "aspect_ratio_known": False,
+                "reason": "StepForge 가 panel 을 내지 않았다(외곽을 못 쟀거나 적층이 아니다)"}
+    if {"L1", "L2"} <= set(raw):
+        return {"panel": {"Lx": float(raw["L1"]), "Ly": float(raw["L2"])},
+                "source": "stepforge_L1_L2", "aspect_ratio_known": True}
+    if "L1" in raw:
+        side = float(raw["L1"])
+        return {"panel": {"Lx": side, "Ly": side}, "source": "equivalent_square",
+                "aspect_ratio_known": False, "equivalent_side": side}
+    if {"Lx", "Ly"} <= set(raw):
+        return {"panel": {"Lx": float(raw["Lx"]), "Ly": float(raw["Ly"])},
+                "source": "stepforge_Lx_Ly", "aspect_ratio_known": True}
+    return {"panel": None, "source": "unrecognized", "aspect_ratio_known": False,
+            "reason": f"panel 키 {sorted(raw)} 를 알지 못한다"}
+
+
+def build(stackup: dict, materials: dict | None = None,
+          angles: list | None = None, panel: dict | None = None) -> dict:
+    """형상 출력 + 물성 + 적층각 → 검증된 laminate 페이로드.
+
+    완성하지 못하면 `ready: false` 와 **무엇이 없고 어디서 받는지** 를 낸다 — 반쯤 채운
+    laminate 를 내보내지 않는다(그것이 조용히 틀린 답의 출발이다).
+    """
+    out: dict = {"ready": False, "missing": [], "notes": [], "laminate": None}
+
+    # ① 적층이 아니면 그쪽 사유를 그대로 전한다
+    if isinstance(stackup, dict) and stackup.get("is_stack") is False:
+        out["missing"].append({
+            "what": "is_stack",
+            "why": stackup.get("reason") or "StepForge 가 적층이 아니라고 판정했다",
+            "where": "StepForge stackup_profile 의 reason 을 먼저 해결할 것",
+        })
+        return out
+    if isinstance(stackup, dict) and stackup.get("interference"):
+        out["missing"].append({
+            "what": "interference",
+            "why": ("층이 축 위에서 서로 겹친다(간섭) — 겹친 층은 두께를 더할 수 없어 "
+                    "StepForge 도 for_laminate_analysis 를 내지 않는다"),
+            "where": "StepForge 의 interference[] 와 penetration_thickness 를 먼저 볼 것",
+        })
+        return out
+
+    block = _as_block(stackup)
+    if block is None:
+        out["missing"].append({
+            "what": "for_laminate_analysis",
+            "why": "stackup_profile 응답에 for_laminate_analysis 블록이 없다",
+            "where": "StepForge stackup_profile(full=true) 로 다시 부를 것",
+        })
+        return out
+
+    layers = block.get("laminae")
+    if not isinstance(layers, list) or not layers:
+        out["missing"].append({"what": "laminae", "why": "층 목록이 비어 있다",
+                               "where": "StepForge stackup_profile"})
+        return out
+
+    unit = block.get("unit_system")
+    mats = materials if isinstance(materials, dict) else {}
+    ang = angles if isinstance(angles, list) else None
+    if ang is not None and len(ang) != len(layers):
+        out["missing"].append({
+            "what": "angles",
+            "why": f"적층각 {len(ang)}개가 층 {len(layers)}개와 수가 다르다",
+            "where": "층 순서대로 층마다 하나씩 줄 것(등방 층은 0)",
+        })
+        return out
+
+    laminae, need_mat, need_ang = [], [], []
+    for i, lay in enumerate(layers):
+        th = lay.get("thickness")
+        name = lay.get("material_name") or lay.get("material")
+        mat = mats.get(name) if name else None
+        if th is None:
+            out["missing"].append({"what": f"laminae[{i}].thickness",
+                                   "why": "두께가 없다", "where": "StepForge"})
+            continue
+        if mat is None:
+            need_mat.append({"index": i, "material_name": name})
+            continue
+        a = float(ang[i]) if ang is not None else (0.0 if mat.get("type") == "isotropic" else None)
+        if a is None:
+            need_ang.append({"index": i, "material_name": name, "type": mat.get("type")})
+            continue
+        laminae.append({"thickness": float(th), "angle_deg": a, "material": mat})
+
+    if need_mat:
+        out["missing"].append({
+            "what": "materials",
+            "why": GEOMETRY_CANNOT_KNOW["material_properties"],
+            "layers": need_mat,
+            "where": ("MaterialTwin 에서 이름으로 조회해 materials={이름: 물성} 으로 넣는다. "
+                      "이름이 null 이면 StepForge 쪽에 재질이 안 적힌 것이라 "
+                      "set_part_metadata 로 먼저 적어야 한다"),
+        })
+    if need_ang:
+        out["missing"].append({
+            "what": "angles",
+            "why": GEOMETRY_CANNOT_KNOW["angle_deg"],
+            "layers": need_ang,
+            "where": "적층 스펙(도면·공정)에서 받아 angles=[...] 로 넣는다",
+        })
+
+    pan = normalize_panel(block, panel)
+    out["panel_resolution"] = pan
+    out["panel"] = pan["panel"]
+
+    tc = stackup.get("thickness_check") if isinstance(stackup, dict) else None
+    if isinstance(tc, dict):
+        out["thickness_check"] = tc
+        if tc.get("agree") is False:
+            out["notes"].append(
+                f"층 두께 합({tc.get('sum_layers')})과 묶음 전체 두께"
+                f"({tc.get('bbox_along_axis')})가 맞지 않는다 — 층이 빠졌거나 섞였다")
+
+    gaps = stackup.get("gaps") if isinstance(stackup, dict) else None
+    if isinstance(gaps, list):
+        thin = min((float(l["thickness"]) for l in layers
+                    if l.get("thickness")), default=None)
+        big = [g for g in gaps
+               if isinstance(g, dict) and g.get("gap")
+               and thin and abs(float(g["gap"])) > GAP_RATIO_WARN * thin]
+        if big:
+            out["notes"].append(
+                f"층 사이 간극이 최소 층 두께의 {GAP_RATIO_WARN:.0%} 를 넘는 쌍이 "
+                f"{len(big)}개다 — 붙어 있다고 보기 어렵다(접착층이 빠졌을 수 있다)")
+
+    if not out["missing"] and laminae and len(laminae) == len(layers):
+        out["laminate"] = {"unit_system": unit, "laminae": laminae}
+        out["ready"] = True
+    return out
+
+
+def bend_radius_from_profile(bend: dict) -> dict | None:
+    """StepForge bend_profile 출력 → solve_prescribed_curvature 의 bend_radius.
+
+    포털 절차 R1 이 쓰는 길이다(2026-09-14 부터 실주행 — R 6.0 · t 1.2 · w 40.0).
+    """
+    if not isinstance(bend, dict):
+        return None
+    rows = bend.get("bends") or bend.get("rows") or bend.get("profile")
+    if isinstance(rows, list) and rows:
+        best = min((r for r in rows if isinstance(r, dict) and r.get("radius")),
+                   key=lambda r: float(r["radius"]), default=None)
+        if best is not None:
+            return {"bend_radius": float(best["radius"]),
+                    "thickness": best.get("thickness"),
+                    "width": best.get("width"),
+                    "axis": best.get("axis"),
+                    "angle_basis": best.get("angle_basis"),
+                    "selected": "smallest_radius",
+                    "note": ("굽힘이 여럿이면 **가장 작은 반경**을 골랐다 — 거기가 응력이 "
+                             "가장 크다. 다른 자리를 보려면 bend_radius 를 직접 줄 것")}
+    for key in ("radius", "bend_radius", "R"):
+        if _num(bend.get(key)):
+            return {"bend_radius": float(bend[key]), "selected": "explicit_field"}
+    return None
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0

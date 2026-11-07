@@ -1,0 +1,317 @@
+# §21 StepForge 형상 연계 — 형상이 아는 것과 모르는 것을 가르는 intake
+"""검증의 축은 셋이다.
+
+① **거절이 먼저다** — 형상이 모르는 것(섬유각·물성)이 빠지면 `ready: false` 이고
+   **반쯤 채운 laminate 를 내보내지 않는다**. 그것이 조용히 틀린 답의 출발이다.
+② **끊어진 자리를 메운다** — 실측한 StepForge 출력 모양(`panel: {"L1": √면적}` ·
+   `material_name` 만 · `angle_deg` 없음)을 그대로 넣어도 돌아야 한다.
+③ **종횡비 상실을 '보수적' 이라 말하지 않는다** — 오차 방향이 도구마다 반대다.
+   좌굴은 보수적이지만 순응층 게이트는 비보수다(실측으로 확인).
+
+고정 입력은 **실제 StepForge main 47cd7a1 의 응답 모양**이다(2026-11-07 실호출로 뜬 것).
+"""
+from __future__ import annotations
+
+import pytest
+
+import app.mcp_server as srv
+from app.services import geometry_intake as GI
+
+# 실호출로 뜬 모양 (a_stack 픽스처 — PLATE 10×10×1 3장)
+LIVE_STACKUP = {
+    "project": "postdeploy-1794023325",
+    "considered": 3,
+    "is_stack": True,
+    "axis": "z",
+    "axis_vector": [0.0, 0.0, 1.0],
+    "basis": "contact_normal_area_weighted",
+    "axis_agreement": 1.0,
+    "thickness_check": {"sum_layers": 3.0, "bbox_along_axis": 3.0, "agree": True},
+    "outline": {"area": 100.0, "c1": 5.0, "c2": 5.0, "axes": ["x", "y"]},
+    "notes": [],
+    "layers": [
+        {"part": "PLATE_1", "order": 0, "thickness": 1.0, "material": None,
+         "range": [0.0, 1.0], "area": 100.0},
+        {"part": "PLATE_2", "order": 1, "thickness": 1.0, "material": None,
+         "range": [1.0, 2.0], "area": 100.0},
+        {"part": "PLATE_3", "order": 2, "thickness": 1.0, "material": None,
+         "range": [2.0, 3.0], "area": 100.0},
+    ],
+    "gaps": [
+        {"between": ["PLATE_1", "PLATE_2"], "gap": 0.0, "contact_area": 100.0,
+         "overlap_ratio": 1.0},
+        {"between": ["PLATE_2", "PLATE_3"], "gap": 0.0, "contact_area": 100.0,
+         "overlap_ratio": 1.0},
+    ],
+    "for_laminate_analysis": {
+        "unit_system": "SI_mm",
+        "laminae": [{"thickness": 1.0, "material_name": None}] * 3,
+        "total_thickness_mm": 3.0,
+        "panel": {"L1": 10.0},
+    },
+}
+AL = {"type": "isotropic", "E": 68900.0, "nu": 0.33}
+CF = {"type": "orthotropic_2d", "E1": 138000.0, "E2": 8960.0, "G12": 7100.0, "nu12": 0.30}
+
+
+def _named(name="AL6061", n=3):
+    """재질 이름이 적힌 판 — StepForge 가 재질을 아는 경우."""
+    import copy
+    s = copy.deepcopy(LIVE_STACKUP)
+    for lay in s["layers"]:
+        lay["material"] = name
+    s["for_laminate_analysis"]["laminae"] = [
+        {"thickness": 1.0, "material_name": name} for _ in range(n)]
+    return s
+
+
+# ── ① 거절이 먼저다 ─────────────────────────────────────────────────────────
+
+def test_missing_material_properties_refuses():
+    """형상에는 물성이 없다 — 반쯤 채운 laminate 를 내보내지 않는다."""
+    d = srv.build_laminate_from_geometry(LIVE_STACKUP)["data"]
+    assert d["ready"] is False
+    assert d["laminate"] is None
+    kinds = {m["what"] for m in d["missing"]}
+    assert "materials" in kinds
+
+
+def test_missing_block_tells_where_to_get_it():
+    d = srv.build_laminate_from_geometry(LIVE_STACKUP)["data"]
+    mat = next(m for m in d["missing"] if m["what"] == "materials")
+    assert "MaterialTwin" in mat["where"]
+    assert mat["layers"] and all("index" in l for l in mat["layers"])
+
+
+def test_orthotropic_without_angle_refuses():
+    """직교이방은 적층각이 반드시 있어야 한다 — 형상이 알 수 없다."""
+    d = srv.build_laminate_from_geometry(_named("T300"),
+                                         materials={"T300": CF})["data"]
+    assert d["ready"] is False
+    ang = next(m for m in d["missing"] if m["what"] == "angles")
+    assert "공정 스펙" in ang["why"]
+
+
+def test_isotropic_without_angle_is_fine():
+    """등방 층은 적층각이 무의미하므로 0 으로 채운다."""
+    d = srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL})["data"]
+    assert d["ready"] is True
+    assert all(l["angle_deg"] == 0.0 for l in d["laminate"]["laminae"])
+
+
+def test_angle_count_mismatch_refuses():
+    d = srv.build_laminate_from_geometry(_named("T300"), materials={"T300": CF},
+                                         angles=[0.0, 90.0])["data"]
+    assert d["ready"] is False
+    assert any("수가 다르다" in m["why"] for m in d["missing"])
+
+
+def test_not_a_stack_relays_their_reason():
+    """StepForge 가 적층이 아니라고 하면 그쪽 사유를 전하고 멈춘다."""
+    d = srv.build_laminate_from_geometry(
+        {"is_stack": False, "reason": "축이 한 방향으로 안 모임"})["data"]
+    assert d["ready"] is False
+    assert any("축이 한 방향으로 안 모임" in m["why"] for m in d["missing"])
+
+
+def test_interference_refuses():
+    """겹친 층은 두께를 더할 수 없다 — StepForge 도 블록을 안 낸다."""
+    d = srv.build_laminate_from_geometry(
+        {"is_stack": False, "interference": [{"penetration_thickness": 0.2}],
+         "reason": "축 위에서 겹침"})["data"]
+    assert d["ready"] is False
+    assert any(m["what"] in ("interference", "is_stack") for m in d["missing"])
+
+
+def test_missing_block_is_reported():
+    d = srv.build_laminate_from_geometry({"is_stack": True, "layers": []})["data"]
+    assert d["ready"] is False
+    assert any(m["what"] == "for_laminate_analysis" for m in d["missing"])
+
+
+# ── ② 끊어진 자리를 메운다 ──────────────────────────────────────────────────
+
+def test_full_response_and_bare_block_both_accepted():
+    """전체 응답이든 for_laminate_analysis 블록이든 받는다."""
+    a = srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL})["data"]
+    b = srv.build_laminate_from_geometry(_named()["for_laminate_analysis"],
+                                         materials={"AL6061": AL})["data"]
+    assert a["ready"] and b["ready"]
+    assert a["laminate"] == b["laminate"]
+
+
+def test_produced_laminate_actually_works():
+    """**체인이 실제로 통하는가** — 이 서버 역사의 결함 유형(GATE-07)을 막는 시험이다."""
+    d = srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL},
+                                         panel={"Lx": 10.0, "Ly": 10.0})["data"]
+    assert d["ready"] is True
+    out = srv.compute_buckling(d["laminate"], panel=d["panel"], applied_Nx=1.0)
+    assert out["errors"] == []
+    assert out["data"]["N_cr"] > 0
+    ply = srv.recover_ply_stresses(d["laminate"], loads={"N": [-10.0, 0.0, 0.0]},
+                                   panel=d["panel"])
+    assert ply["errors"] == []
+    assert "governing_mode" in ply["data"]       # panel 이 유효해 게이트가 돈다
+
+
+def test_thickness_and_order_are_carried_through():
+    d = srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL})["data"]
+    lam = d["laminate"]["laminae"]
+    assert len(lam) == 3
+    assert [l["thickness"] for l in lam] == [1.0, 1.0, 1.0]
+    assert d["laminate"]["unit_system"] == "SI_mm"
+
+
+def test_explicit_angles_are_used_in_order():
+    d = srv.build_laminate_from_geometry(_named("T300"), materials={"T300": CF},
+                                         angles=[0.0, 90.0, 45.0])["data"]
+    assert d["ready"] is True
+    assert [l["angle_deg"] for l in d["laminate"]["laminae"]] == [0.0, 90.0, 45.0]
+
+
+# ── ③ 종횡비 상실 — '보수적' 이라 말하지 않는다 ─────────────────────────────
+
+def test_l1_only_becomes_equivalent_square_with_warning():
+    env = srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL})
+    pr = env["data"]["panel_resolution"]
+    assert pr["source"] == "equivalent_square"
+    assert pr["aspect_ratio_known"] is False
+    assert env["data"]["panel"] == {"Lx": 10.0, "Ly": 10.0}
+    msg = next(w["message"] for w in env["warnings"] if "종횡비" in w["message"])
+    assert "방향이 도구마다 반대" in msg
+    assert "비보수" in msg                       # '보수적' 이라고만 말하면 안 된다
+
+
+def test_explicit_panel_overrides_and_marks_known():
+    env = srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL},
+                                           panel={"Lx": 70.0, "Ly": 69.0})
+    pr = env["data"]["panel_resolution"]
+    assert pr["source"] == "explicit" and pr["aspect_ratio_known"] is True
+    assert env["data"]["panel"] == {"Lx": 70.0, "Ly": 69.0}
+    assert not any("종횡비" in w["message"] for w in env["warnings"])
+
+
+def test_l1_l2_pair_is_used_when_stepforge_provides_it():
+    """StepForge 가 치수를 내주면(요청 보냄) 그대로 쓴다 — 미리 받아 둔다."""
+    import copy
+    s = _named()
+    s["for_laminate_analysis"]["panel"] = {"L1": 70.0, "L2": 69.0}
+    env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL})
+    pr = env["data"]["panel_resolution"]
+    assert pr["source"] == "stepforge_L1_L2" and pr["aspect_ratio_known"] is True
+    assert env["data"]["panel"] == {"Lx": 70.0, "Ly": 69.0}
+    assert not any("종횡비" in w["message"] for w in env["warnings"])
+
+
+def test_aspect_ratio_loss_direction_really_flips():
+    """경고가 주장하는 것을 시험이 직접 확인한다 — 방향이 도구마다 반대다."""
+    import math
+    fold = {"unit_system": "SI_mm", "laminae": [
+        {"material": {"type": "isotropic", "E": 71000.0, "nu": 0.22},
+         "angle_deg": 0.0, "thickness": 0.03},
+        {"material": {"type": "isotropic", "E": 0.894, "nu": 0.49},
+         "angle_deg": 0.0, "thickness": 0.05},
+        {"material": {"type": "isotropic", "E": 71000.0, "nu": 0.22},
+         "angle_deg": 0.0, "thickness": 0.03}]}
+    area = 4830.0
+    eq = math.sqrt(area)
+    slender = srv.compute_buckling(fold, panel={"Lx": 300.0, "Ly": area / 300.0})
+    square = srv.compute_buckling(fold, panel={"Lx": eq, "Ly": eq})
+    # 좌굴: 등가정사각이 낮게 → 보수적
+    assert square["data"]["N_cr"] < slender["data"]["N_cr"]
+    # 순응층 게이트: 세장 판은 경고가 뜨고 등가정사각은 안 뜬다 → 비보수
+    assert any("과대평가" in w["message"] for w in slender["warnings"])
+    assert not any("과대평가" in w["message"] for w in square["warnings"])
+
+
+def test_absent_panel_is_reported():
+    import copy
+    s = _named()
+    s["for_laminate_analysis"]["panel"] = None
+    env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL})
+    assert env["data"]["panel"] is None
+    assert env["data"]["panel_resolution"]["source"] == "absent"
+    assert any("panel 을 정하지 못했다" in w["message"] for w in env["warnings"])
+
+
+# ── 굽힘 연계 (포털 절차 R1 이 쓰는 길) ─────────────────────────────────────
+
+def test_bend_profile_smallest_radius_is_selected():
+    env = srv.build_laminate_from_geometry(
+        _named(), materials={"AL6061": AL},
+        bend={"bends": [{"radius": 6.0, "thickness": 1.2, "width": 40.0, "axis": "y"},
+                        {"radius": 3.0, "thickness": 1.2, "width": 40.0, "axis": "y"}]})
+    b = env["data"]["bend"]
+    assert b["bend_radius"] == 3.0                 # 가장 작은 반경 = 응력이 가장 크다
+    assert b["selected"] == "smallest_radius"
+    assert "solve_prescribed_curvature" in b["chain"]
+
+
+def test_bend_explicit_radius_field():
+    env = srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL},
+                                           bend={"radius": 6.0})
+    assert env["data"]["bend"]["bend_radius"] == 6.0
+
+
+def test_unreadable_bend_warns():
+    env = srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL},
+                                           bend={"nope": 1})
+    assert "bend" not in env["data"]
+    assert any("굽힘반경을 읽지 못했다" in w["message"] for w in env["warnings"])
+
+
+def test_bend_chain_actually_runs():
+    """R1 이 쓰는 길 — 굽힘반경 → 굽힘응력 → 임계 결함크기까지 통하는가."""
+    env = srv.build_laminate_from_geometry(
+        _named("UTG", n=1), materials={"UTG": {"type": "isotropic", "E": 71000.0,
+                                               "nu": 0.22}},
+        bend={"bends": [{"radius": 3.0}]})
+    d = env["data"]
+    assert d["ready"] is True
+    r = d["bend"]["bend_radius"]
+    pc = srv.solve_prescribed_curvature(d["laminate"], bend_radius=r)
+    assert pc["errors"] == []
+    eps = pc["data"]["surface_strain"]["applied_strain_x"]["top"]
+    sigma = eps * 71000.0 / (1.0 - 0.22 ** 2)
+    br = srv.assess_brittle_fracture(d["laminate"], ply=0,
+                                     fracture={"K_Ic": 0.75 * 31.6227766},
+                                     applied_stress=sigma)
+    assert br["errors"] == []
+    assert br["data"]["critical_flaw_size"]["a_c"] > 0
+
+
+# ── 형상 경고 ───────────────────────────────────────────────────────────────
+
+def test_thickness_disagreement_is_noted():
+    import copy
+    s = _named()
+    s["thickness_check"] = {"sum_layers": 3.0, "bbox_along_axis": 4.0, "agree": False}
+    env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL})
+    assert any("맞지 않는다" in n for n in env["data"]["geometry_notes"])
+
+
+def test_large_gap_is_noted():
+    import copy
+    s = _named()
+    s["gaps"] = [{"between": ["PLATE_1", "PLATE_2"], "gap": 0.5}]
+    env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL})
+    assert any("간극" in n for n in env["data"]["geometry_notes"])
+
+
+def test_bad_input_rejected():
+    env = srv.build_laminate_from_geometry("not a dict")
+    assert env["errors"][0]["field"] == "stackup"
+
+
+def test_determinism():
+    args = dict(materials={"AL6061": AL}, panel={"Lx": 70.0, "Ly": 69.0},
+                bend={"bends": [{"radius": 3.0}]})
+    a = srv.build_laminate_from_geometry(_named(), **args)
+    b = srv.build_laminate_from_geometry(_named(), **args)
+    assert a["metadata"]["payload_hash"] == b["metadata"]["payload_hash"]
+    assert a["data"] == b["data"]
+
+
+def test_geometry_cannot_know_is_documented():
+    """무엇을 형상이 모르는지 모듈이 한 자리에 적어 둔다."""
+    assert set(GI.GEOMETRY_CANNOT_KNOW) == {"angle_deg", "material_properties"}

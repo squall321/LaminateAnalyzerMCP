@@ -258,6 +258,23 @@ _A_CG_ROUGH = ('파면 러프니스 객체 {"hurst", "sigma_0"?, "length_ratio"?
                '되읽기용 지표다.** 파면 거칠기→인성의 확립된 폐형해가 없어 측정한 Hurst 지수가 '
                '가리키는 지배 기구만 가늠한다. sigma_0·length_ratio 를 주면 자기아핀 척도 '
                '거칠기 σ_h = σ₀(L/L₀)^H 도 낸다.')
+# ── §21 StepForge 형상 연계 ───────────────────────────────────────────────────
+_A_GI_STACKUP = ("StepForge `stackup_profile` 의 응답 전체(또는 그 `for_laminate_analysis` "
+                 "블록)를 **그대로** 넣는다. `is_stack: false` 나 간섭이 있으면 그쪽 사유를 "
+                 "전하고 멈춘다. `full=true` 로 불러야 블록이 온다.")
+_A_GI_MATERIALS = ('재질 이름 → 물성 객체 지도 {"GLASS": {"type":"isotropic","E":71000,'
+                   '"nu":0.22}, "OCA": {...}} — **형상에는 물성이 없다.** 에이전트가 '
+                   'MaterialTwin(mcp__materialtwin__get_material_properties)에서 받아 넣는다. '
+                   '이 서버는 다른 MCP 를 돌려 부르지 않는다.')
+_A_GI_ANGLES = ("층 순서대로의 섬유 적층각 [deg] — **형상에는 적층각이 없다**(공정 스펙이다). "
+                "등방 층만이면 생략해도 0 으로 채운다. 직교이방 층이 하나라도 있으면 "
+                "반드시 줘야 하고 없으면 laminate 를 완성하지 않는다.")
+_A_GI_PANEL = ('실제 외곽 치수 {"Lx", "Ly"}(또는 {"L1","L2"}) — 알면 직접 준다. StepForge 가 '
+               '지금 내는 것은 {"L1": √외곽면적} 뿐이라 **종횡비가 없고**, 그러면 오차 '
+               '방향이 도구마다 반대다(좌굴은 보수적·순응층 게이트는 비보수).')
+_A_GI_BEND = ("StepForge `bend_profile` 의 응답 — 주면 굽힘반경을 읽어 "
+              "solve_prescribed_curvature 로 이어지는 체인을 안내한다. 굽힘이 여럿이면 "
+              "**가장 작은 반경**을 고른다(거기가 응력이 가장 크다).")
 
 def _guarded(fn, payload, **kwargs) -> dict:
     """모든 Tool의 공통 방어선 — 예외를 E501 envelope로 표준화 (stack trace 비노출, §11)."""
@@ -1141,6 +1158,32 @@ def assess_crack_growth_rate(
     return _guarded(PIPE.run_crack_growth, laminate, ply=ply, delta_stress=delta_stress,
                     growth=growth, cycle=cycle, stress_ratio=stress_ratio,
                     fracture=fracture, roughness=roughness)
+
+
+@mcp.tool()
+def build_laminate_from_geometry(
+    stackup: Annotated[dict, Field(description=_A_GI_STACKUP)],
+    materials: Annotated[dict | None, Field(description=_A_GI_MATERIALS)] = None,
+    angles: Annotated[list | None, Field(description=_A_GI_ANGLES)] = None,
+    panel: Annotated[dict | None, Field(description=_A_GI_PANEL)] = None,
+    bend: Annotated[dict | None, Field(description=_A_GI_BEND)] = None,
+) -> dict:
+    """**StepForge 형상 → 이 서버의 laminate 입력.** 형상이 아는 것과 모르는 것을 가른다.
+
+    StepForge `stackup_profile` 은 이 서버의 `laminate` 모양을 보고 만들어졌고
+    (그쪽 요청서가 우리 스키마를 인용한다) 포털 절차 R1 은 `bend_profile` 로 같은 길을
+    2026-09-14 부터 돌리고 있다. 그런데 실호출로 네 군데가 끊어져 있다 —
+    `angle_deg` 가 없고(형상이 알 수 없다), `material_name` 만 와서 물성이 없고,
+    `panel` 이 `{"L1": √면적}` 이라 **우리 `{"Lx","Ly"}` 와 키도 값도 다르다**.
+    이 도구가 그것을 메운다. 물성과 적층각은 **받거나 거절한다** — 지어내지 않고,
+    반쯤 채운 laminate 를 내보내지 않는다(그것이 조용히 틀린 답의 출발이다).
+    `ready: true` 면 `laminate` 와 `panel` 을 다른 도구에 그대로 넣는다. `false` 면
+    `missing[].where` 가 무엇을 어디서 받는지 말한다.
+    **종횡비를 잃으면 오차 방향이 도구마다 반대다** — 좌굴은 보수적이지만 순응층 게이트는
+    비보수다(실측 5.82배 과대평가가 경고 없음으로 바뀐다). 실제 치수를 알면 `panel` 로 줄 것.
+    """
+    return _guarded(PIPE.run_geometry_intake, stackup, materials=materials,
+                    angles=angles, panel=panel, bend=bend)
 
 @mcp.tool()
 def get_server_info() -> dict:

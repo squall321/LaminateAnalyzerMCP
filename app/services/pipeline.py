@@ -5560,3 +5560,85 @@ def run_crack_growth(payload, ply, delta_stress, growth=None, cycle=None,
                          "짧은 쪽이 지배한다",
                          *_source_assumptions(si),
                      ], include_debug=include_debug, t0=t0)
+def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=None,
+                        include_debug: bool = False) -> dict:
+    """StepForge 형상 출력 → 검증된 laminate (build_laminate_from_geometry, §21)."""
+    from app.services import geometry_intake as GI
+    t0 = time.perf_counter()
+    if not isinstance(stackup, dict):
+        return ENV.build(data=None,
+                         errors=[item("E100", field="stackup",
+                                      detail="stackup 은 StepForge stackup_profile 응답(또는 그 "
+                                             "for_laminate_analysis 블록) 객체여야 합니다")],
+                         warnings=[], payload={}, include_debug=include_debug, t0=t0)
+    res = GI.build(stackup, materials=materials, angles=angles, panel=panel)
+    warn: list = []
+
+    # ── 종횡비 상실 — 오차 방향이 도구마다 반대라 '보수적' 이라 적지 않는다 ──
+    pr = res.get("panel_resolution") or {}
+    if pr.get("source") == "equivalent_square":
+        warn.append(item("W130", field="panel",
+                         detail=f"StepForge 가 panel 을 {{\"L1\": √외곽면적}} = "
+                                f"{pr.get('equivalent_side')} 로만 내서 **종횡비를 잃었다**. "
+                                f"등가 정사각으로 받았고 오차 **방향이 도구마다 반대다** — "
+                                f"좌굴은 N_cr 을 낮게 봐 보수적이지만(실측 면적 고정 비교에서 "
+                                f"18.6배), 순응층 게이트는 스팬을 크게 봐 CLT 과대비를 작게 "
+                                f"내 **비보수다**(실측 5.82배 과대평가가 경고 없음으로 바뀜). "
+                                f"실제 외곽 치수를 알면 panel={{\"Lx\",\"Ly\"}} 로 직접 줄 것"))
+    elif pr.get("source") in ("absent", "unrecognized"):
+        warn.append(item("W120", field="panel",
+                         detail=f"panel 을 정하지 못했다({pr.get('reason')}) — 압축·좌굴·진동수 "
+                                f"도구는 panel 이 필수이고, 강도 도구는 panel 이 없으면 "
+                                f"governing_mode 를 내지 못한다"))
+
+    for m in res.get("missing", []):
+        warn.append(item("W120", field=m.get("what"),
+                         detail=f"{m.get('why')} — {m.get('where')}"))
+    for n in res.get("notes", []):
+        warn.append(item("W130", field="geometry", detail=n))
+
+    data: dict = {
+        "ready": res["ready"],
+        "laminate": res["laminate"],
+        "panel": res.get("panel"),
+        "panel_resolution": pr,
+        "missing": res.get("missing", []),
+        "geometry_notes": res.get("notes", []),
+        **({"thickness_check": res["thickness_check"]} if "thickness_check" in res else {}),
+        "usage": ("ready 가 true 면 laminate 를 그대로 다른 도구의 laminate 인자에, panel 을 "
+                  "panel 인자에 넣는다. false 면 missing 의 where 를 따라 채운 뒤 다시 부른다 "
+                  "— **반쯤 채운 laminate 를 내보내지 않는다**"),
+        "definition": ("형상이 아는 것(층 순서·두께·외곽)과 모르는 것(섬유각·물성)을 가른다. "
+                       "모르는 것은 받거나 거절하고 지어내지 않는다"),
+    }
+    if bend is not None:
+        br = GI.bend_radius_from_profile(bend)
+        if br is None:
+            warn.append(item("W120", field="bend",
+                             detail="bend 에서 굽힘반경을 읽지 못했다 — StepForge bend_profile "
+                                    "응답을 그대로 넘기거나 {\"radius\": 값} 을 줄 것"))
+        else:
+            data["bend"] = {**br,
+                            "chain": ("bend_radius 를 solve_prescribed_curvature 에 넣으면 "
+                                      "굽힘응력이 나오고, 그 응력을 assess_brittle_fracture 의 "
+                                      "applied_stress 에 넣으면 임계 결함크기까지 이어진다 "
+                                      "(포털 절차 R1 이 쓰는 길이다)")}
+    if not res["ready"]:
+        warn.append(item("W130", field="ready",
+                         detail=f"laminate 를 완성하지 못했다(빠진 것 "
+                                f"{[m.get('what') for m in res.get('missing', [])]}) — "
+                                f"반쯤 채운 입력으로 해석하면 조용히 틀린 답이 나온다"))
+
+    hash_payload = {"stackup": stackup, "materials": materials, "angles": angles,
+                    "panel": panel, "bend": bend}
+    if ENV.contains_nan_inf(data):
+        return ENV.build(data=None, errors=[item("E403", field="data")], warnings=warn,
+                         payload=hash_payload, include_debug=include_debug, t0=t0)
+    return ENV.build(data=data, errors=[], warnings=warn, payload=hash_payload,
+                     assumptions_extra=[
+                         "형상은 섬유 적층각과 재료 물성을 알 수 없다 — 받거나 거절한다",
+                         "이 도구는 다른 MCP 를 돌려 부르지 않는다. 물성은 에이전트가 "
+                         "MaterialTwin 에서 받아 materials 인자로 넣는다",
+                         "StepForge 가 panel 을 등가 정사각(√면적)으로 내면 종횡비가 없다 — "
+                         "오차 방향이 도구마다 반대이므로 실제 치수를 아는 쪽이 낫다",
+                     ], include_debug=include_debug, t0=t0)

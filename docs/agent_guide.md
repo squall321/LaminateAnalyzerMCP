@@ -418,3 +418,36 @@ A/B 에 **바이트 동일한 답**을 준다(실측 κ=1.85e-18 양쪽). PCB �
 `span` 을 주면 부분합성 유효 굽힘강성이 **0.373배**로 무너진다(62.7% 감소).
 순응층의 진짜 역할은 굽힘강성이 아니라 전단 결합이기 때문이다.
 
+## 23. 파괴역학 네 도구 — 어느 것을 언제 (v0.22.0)
+
+| 묻는 것 | 도구 | 등급 |
+|---|---|---|
+| 선단 응력·소성역·LEFM 써도 되나 | `assess_crack_tip_field` | A (등방 전용) |
+| 이 결함이 깨뜨리나·얼마나 버티나 | `assess_brittle_fracture` | A |
+| 적층·계면 균열, 혼합모드 | `assess_interface_crack` | A |
+| 반복하중에 얼마나 자라나 | `assess_crack_growth_rate` | **B (피팅 종속)** |
+
+**σ 를 손으로 계산하지 말 것.** 네 도구 모두 응력을 스칼라로 받는다.
+`solve_prescribed_curvature`(굽힘반경 → surface_strain.applied_strain_x) 나
+`recover_ply_stresses`(하중 → ply 응력)에서 받아 넘긴다.
+
+**등방/직교이방을 갈라 쓴다.** `assess_crack_tip_field`·`assess_brittle_fracture`·
+`assess_crack_growth_rate` 는 등방 ply 만 받고 직교이방이면 **E100 으로 거절한다** —
+고전 LEFM 의 K 식이 등방 가정이고 같은 K 에서 G 가 최대 10배 다르기 때문이다.
+섬유 복합재·층간은 `assess_interface_crack` 이다.
+
+**세 가지를 반드시 함께 읽는다.**
+- `assess_brittle_fracture` 의 `slow_crack_growth.allowable_for_duration.governing` —
+  `static_fatigue` 면 **즉시 여유가 넉넉해도 수명 안에 깨진다**(실측 R=5mm 에서 즉시
+  2.38배인데 응력부식이 지배).
+- `assess_interface_crack` 의 `dundurs.mixity_shift_deg` — 모드비는 계면 균열의 재료
+  상수가 아니다. 인용할 때 기준길이를 함께 적는다.
+- `assess_crack_growth_rate` 의 `paris.cycles.threshold_conflict` — `true` 면 반복수를
+  수명으로 쓰면 안 된다(자라지 않는 것이 답이다).
+
+**B등급은 확정값과 섞지 않는다.** `assess_crack_growth_rate` 의 모든 블록과
+`assess_interface_crack` 의 `r_curve` 는 `confidence: requires_fitted_constants` 다 —
+C·m·ΔK_th·γ·H·ΔG_b·ℓ_b 가 전부 시험에서 와야 한다. 문헌 대표값으로 수명을 약속하지 말 것.
+
+**러프니스로는 예측하지 않는다.** 파면 거칠기 → 인성의 확립된 폐형해가 없어 측정한 Hurst
+지수를 되읽는 지표만 낸다. 수명·인성을 물으면 그것이 불가능하다고 답한다.

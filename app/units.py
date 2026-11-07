@@ -5,20 +5,23 @@ SUPPORTED_UNIT_SYSTEMS = ("SI", "SI_mm")
 # 입력 → SI 변환 계수
 TO_SI = {
     "SI": {"modulus": 1.0, "length": 1.0, "density": 1.0, "load_n": 1.0, "load_m": 1.0,
-           "energy_area": 1.0, "shear_nl": 1.0, "diffusivity": 1.0, "kappa": 1.0},
+           "energy_area": 1.0, "shear_nl": 1.0, "diffusivity": 1.0, "kappa": 1.0,
+           "stress_intensity": 1.0},
     # MPa→Pa, mm→m, t/mm³→kg/m³, N/mm→N/m, M은 N·mm/mm = N·m/m 수치 동일,
     # 파괴인성 Γ: N/mm(=kJ/m²)→J/m²
     # S6666 [1/응력^3]: 1/MPa^3 → 1/Pa^3 = ×1e-18
     "SI_mm": {"modulus": 1.0e6, "length": 1.0e-3, "density": 1.0e12, "load_n": 1.0e3, "load_m": 1.0,
               "energy_area": 1.0e3, "shear_nl": 1.0e-18, "diffusivity": 1.0e-6,
-              "kappa": 1.0e3},   # 1/mm → 1/m (FROM_SI 의 역수)
+              "kappa": 1.0e3,    # 1/mm → 1/m (FROM_SI 의 역수)
+              # K [MPa√mm] → [Pa√m] = 1e6 × √1e-3
+              "stress_intensity": 1.0e6 * (1.0e-3) ** 0.5},
 }
 
 # SI 결과 → 입력 단위계 표시 변환 계수
 FROM_SI = {
     "SI": {"A": 1.0, "B": 1.0, "D": 1.0, "z": 1.0, "hat": 1.0, "areal_mass": 1.0,
            "modulus": 1.0, "kappa": 1.0, "energy_area": 1.0, "shear_nl": 1.0,
-           "load_n": 1.0, "load_m": 1.0},
+           "load_n": 1.0, "load_m": 1.0, "stress_intensity": 1.0},
     "SI_mm": {
         "A": 1.0e-3,          # N/m → N/mm
         "B": 1.0,             # N → N (동일 차원)
@@ -32,6 +35,8 @@ FROM_SI = {
         "shear_nl": 1.0e18,   # 1/Pa^3 → 1/MPa^3
         "load_n": 1.0e-3,     # N/m → N/mm (단위 폭당 힘)
         "load_m": 1.0,        # N·m/m → N·mm/mm (둘 다 N — 수치 동일)
+        # Pa√m → MPa√mm = 1e-6 / √1e-3
+        "stress_intensity": 1.0e-6 / (1.0e-3) ** 0.5,
     },
 }
 

@@ -4617,3 +4617,239 @@ def run_stress_relaxation(payload, times_s, kappa=None, bend_radius=None,
                          "곡률은 전 시점 고정 — 변위 제어(§19.14)와 같은 분할 풀이",
                          *_source_assumptions(si),
                      ], include_debug=include_debug, t0=t0)
+CRACK_KEYS = ("a", "geometry", "width", "thickness", "Y", "T")
+HARDENING_KEYS = ("n", "I_n", "alpha", "eps_0")
+FIELD_THETA_DEG = (0.0, 30.0, 45.0, 60.0, 90.0, 135.0, 180.0)   # 고정 격자 — 결정론
+
+
+def run_crack_tip(payload, ply, crack, applied_stress, applied_shear=None,
+                  evaluate_at=None, fracture=None, hardening=None,
+                  include_debug: bool = False) -> dict:
+    """균열선단 장·소성역·LEFM 타당성 (assess_crack_tip_field, §20.1)."""
+    from app.solver import cracktip as CT
+    t0 = time.perf_counter()
+    si, errors, warnings = VAL.validate_and_convert(payload)
+    if errors:
+        return ENV.build(data=None, errors=errors, warnings=warnings, payload=payload,
+                         unit_system=payload.get("unit_system") if isinstance(payload, dict) else None,
+                         include_debug=include_debug, t0=t0)
+    n_ply = len(si.plies)
+    tosi, f = units.TO_SI[si.unit_system], units.FROM_SI[si.unit_system]
+    err = None
+    if not isinstance(ply, int) or isinstance(ply, bool) or not (0 <= ply < n_ply):
+        err = item("E100", field="ply", detail=f"ply는 0..{n_ply - 1} 정수여야 합니다")
+    elif not isinstance(crack, dict) or set(crack) - set(CRACK_KEYS):
+        err = item("E100", field="crack",
+                   detail=f'crack 은 {{{", ".join(CRACK_KEYS)}}} 중의 키만 받습니다')
+    elif not _num_ok(crack.get("a")):
+        err = item("E100", field="crack.a", detail="crack.a(균열 크기)는 양수여야 합니다")
+    elif not _num_ok(applied_stress, positive=False):
+        err = item("E100", field="applied_stress", detail="applied_stress는 유한한 숫자여야 합니다")
+    elif applied_shear is not None and not _num_ok(applied_shear, positive=False):
+        err = item("E100", field="applied_shear", detail="applied_shear는 유한한 숫자여야 합니다")
+    if err is not None:
+        return ENV.build(data=None, errors=[err], warnings=warnings, payload=payload,
+                         unit_system=si.unit_system, include_debug=include_debug, t0=t0)
+
+    p_ = si.plies[ply]
+    # **등방 전용 게이트.** 고전 LEFM 의 K 식은 등방·균질 가정이라 직교이방 ply 에 쓰면
+    # 틀리고(Sih–Paris–Irwin 이 필요하다), 층간 균열은 이종 계면 균열이다(§20.3).
+    if not p_.is_isotropic:
+        return ENV.build(
+            data=None,
+            errors=[item("E100", field="ply",
+                         detail=f"laminae[{ply}] 가 직교이방입니다 — 고전 LEFM 의 K 식은 "
+                                f"등방·균질 가정이라 그대로 쓰면 틀립니다(직교이방 선단은 "
+                                f"Sih–Paris–Irwin, 층간은 이종 계면 균열). 등방 ply"
+                                f"(유리·구리·수지 등)를 지정하거나 §20.3 도구를 쓰세요")],
+            warnings=warnings, payload=payload, unit_system=si.unit_system,
+            include_debug=include_debug, t0=t0)
+
+    a_si = float(crack["a"]) * tosi["length"]
+    w_si = float(crack["width"]) * tosi["length"] if _num_ok(crack.get("width")) else None
+    b_si = float(crack["thickness"]) * tosi["length"] if _num_ok(crack.get("thickness")) else None
+    sig_si = float(applied_stress) * tosi["modulus"]
+    tau_si = float(applied_shear) * tosi["modulus"] if applied_shear is not None else 0.0
+    geom = crack.get("geometry", "center_crack_infinite")
+    if not isinstance(geom, str) or geom not in CT.GEOMETRIES:
+        return ENV.build(data=None, errors=[item("E100", field="crack.geometry",
+                                                 detail=f"crack.geometry 는 "
+                                                        f"{sorted(CT.GEOMETRIES)} 중 하나여야 합니다")],
+                         warnings=warnings, payload=payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    gf = CT.geometry_factors(geom, a_si, w_si, sig_si)
+    if gf is None:
+        return ENV.build(data=None, errors=[item("E100", field="crack.width",
+                                                 detail=f"geometry={geom} 는 crack.width 가 필요합니다")],
+                         warnings=warnings, payload=payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    y_fac = float(crack["Y"]) if _num_ok(crack.get("Y")) else gf["Y"]
+    t_stress = (float(crack["T"]) * tosi["modulus"] if _num_ok(crack.get("T"), positive=False)
+                else gf["T"])
+
+    e_mod, nu = p_.E1, p_.nu12
+    k1 = CT.stress_intensity(sig_si, a_si, y_fac) if sig_si > 0 else 0.0
+    k2 = CT.stress_intensity(abs(tau_si), a_si, y_fac) if tau_si != 0 else 0.0
+    mix = CT.mode_mixity(k1, k2, 0.0)
+    plane_strain = (b_si is not None and b_si > 0
+                    and CT.plastic_zone(k1, p_.sigma_y or 0.0, False)["irwin"] is not None
+                    and CT.plastic_zone(k1, p_.sigma_y, False)["irwin"] < 0.02 * b_si)
+    e_prime_ps = e_mod
+    e_prime_pe = CT.plane_strain_modulus(e_mod, nu)
+
+    data: dict = {
+        "ply": {"index": ply, "E": e_mod * f["modulus"], "nu": nu,
+                "sigma_y": p_.sigma_y * f["modulus"] if p_.sigma_y else None,
+                "name": p_.name},
+        "crack": {"a": float(crack["a"]), "geometry": geom, "Y": y_fac,
+                  "Y_source": "explicit" if _num_ok(crack.get("Y")) else "geometry",
+                  "geometry_note": gf["note"],
+                  **({"width": float(crack["width"])} if w_si else {}),
+                  **({"thickness": float(crack["thickness"])} if b_si else {})},
+        "K": {"K_I": k1 * f["stress_intensity"], "K_II": k2 * f["stress_intensity"],
+              **mix, "K_effective": mix["K_effective"] * f["stress_intensity"],
+              "definition": "K = Y·σ·√(πa) — σ 는 균열면을 여는 원격 응력이다"},
+        "T_stress": ({"T": t_stress * f["modulus"],
+                      "biaxiality_beta": (t_stress * math.sqrt(math.pi * a_si) / k1
+                                          if k1 > 0 else None),
+                      "source": ("explicit" if _num_ok(crack.get("T"), positive=False)
+                                 else "geometry"),
+                      "meaning": "β = T√(πa)/K_I — 음수면 구속이 약해 선단이 더 둔하다"}
+                     if t_stress is not None else None),
+        "J_ssy": {"plane_stress": CT.j_integral_ssy(k1, k2, e_prime_ps),
+                  "plane_strain": CT.j_integral_ssy(k1, k2, e_prime_pe),
+                  "definition": "J = (K_I²+K_II²)/E′ — 소규모항복에서만 K 와 환산된다"},
+    }
+    if data["J_ssy"]["plane_stress"] is not None:
+        data["J_ssy"]["plane_stress"] *= f["energy_area"]
+        data["J_ssy"]["plane_strain"] *= f["energy_area"]
+
+    warn = list(warnings)
+    # ── 소성·취성 (σ_y 가 있어야 한다) ──────────────────────────────────────
+    if p_.sigma_y and p_.sigma_y > 0:
+        pz_ps = CT.plastic_zone(k1, p_.sigma_y, False)
+        pz_pe = CT.plastic_zone(k1, p_.sigma_y, True)
+        data["plastic_zone"] = {
+            "plane_stress": {k: (v * f["z"] if isinstance(v, float) and k != "ratio_K_over_sy_sq"
+                                 else v) for k, v in pz_ps.items() if k != "definition"},
+            "plane_strain": {k: (v * f["z"] if isinstance(v, float) and k != "ratio_K_over_sy_sq"
+                                 else v) for k, v in pz_pe.items() if k != "definition"},
+            "definition": pz_ps["definition"],
+        }
+        dug = CT.dugdale(sig_si, p_.sigma_y, a_si, e_mod)
+        if dug is not None:
+            data["dugdale"] = {
+                k: (v * f["z"] if k in ("plastic_zone_length", "ctod") and v is not None else v)
+                for k, v in dug.items()}
+        data["ctod_ssy"] = (lambda d: d * f["z"] if d is not None else None)(
+            CT.ctod_ssy(k1, p_.sigma_y, e_mod))
+        data["ssy_validity"] = {
+            **CT.ssy_validity(k1, p_.sigma_y, a_si, b_si),
+            "required_size": CT.ssy_validity(k1, p_.sigma_y, a_si, b_si)["required_size"] * f["z"],
+        }
+        data["constraint"] = CT.constraint_state(pz_ps["irwin"], b_si)
+        data["regime"] = CT.lefm_applicability(pz_ps["irwin"], a_si)
+        if data["regime"]["regime"] == "elastic_plastic":
+            warn.append(item("W130", field="regime",
+                             detail=f"r_p/a = {data['regime']['rp_over_a']:.3g} — 소성역이 균열에 "
+                                    f"비해 크다. **K 하나로 선단을 대표할 수 없다** — J·CTOD 로 "
+                                    f"판정할 것. 이 응답의 K 기반 값은 참고치다"))
+        if data["ssy_validity"]["valid"] is False:
+            warn.append(item("W130", field="ssy_validity",
+                             detail=f"ASTM E399 크기 요건(a·B ≥ 2.5(K/σ_y)² = "
+                                    f"{data['ssy_validity']['required_size']:.4g})을 못 넘었다 — "
+                                    f"측정한 값은 평면변형 K_Ic 가 아니고 두께에 의존한다"))
+        if data["constraint"]["state"] == "transition":
+            warn.append(item("W130", field="constraint",
+                             detail=f"r_p/B = {data['constraint']['rp_over_B']:.3g} 로 평면응력·"
+                                    f"평면변형 **전이 구간**이다. 두 극단을 모두 보고 답을 감쌀 것 "
+                                    f"— 이 응답은 둘을 나란히 낸다"))
+    else:
+        warn.append(item("W120", field="ply.sigma_y",
+                         detail=f"laminae[{ply}] 에 sigma_y 가 없어 소성역·CTOD·SSY 타당성을 "
+                                f"내지 못했다 — 탄성 K·J 만 낸다. 취성 재료(유리 등)라면 "
+                                f"그것이 맞고, 연성이면 sigma_y 를 넣을 것"))
+
+    # ── 인성 대비 여유 ─────────────────────────────────────────────────────
+    if isinstance(fracture, dict) and _num_ok(fracture.get("K_Ic")):
+        kic = float(fracture["K_Ic"]) * tosi["stress_intensity"]
+        data["margin"] = {"K_Ic": float(fracture["K_Ic"]),
+                          "K_I_over_K_Ic": k1 / kic if kic > 0 else None,
+                          "margin": kic / k1 if k1 > 0 else None,
+                          "meaning": "margin > 1 이면 균열이 아직 자라지 않는다(LEFM 기준)"}
+        if k1 > kic:
+            warn.append(item("W130", field="margin",
+                             detail=f"**K_I = {k1 * f['stress_intensity']:.4g} 가 K_Ic 를 넘었다"
+                                    f"(여유 {kic / k1:.3g})** — 이 조건에서 균열이 불안정 성장한다"))
+    elif fracture is not None:
+        warn.append(item("W120", field="fracture.K_Ic",
+                         detail='fracture 는 {"K_Ic": 양수} 여야 합니다 — 없으면 여유를 내지 않는다'))
+
+    # ── 선단 응력장 ────────────────────────────────────────────────────────
+    r_eval = None
+    if isinstance(evaluate_at, dict) and _num_ok(evaluate_at.get("r")):
+        r_eval = float(evaluate_at["r"]) * tosi["length"]
+        th_list = ([float(evaluate_at["theta_deg"])]
+                   if _num_ok(evaluate_at.get("theta_deg"), positive=False)
+                   else list(FIELD_THETA_DEG))
+        rows = []
+        for th in th_list:
+            w_ = CT.williams_stresses(k1, k2, 0.0, t_stress or 0.0, r_eval, th, nu,
+                                      plane_strain)
+            rows.append({"theta_deg": th,
+                         **{k: v * f["modulus"] for k, v in w_.items()}})
+        data["field"] = {
+            "r": float(evaluate_at["r"]), "plane_strain": plane_strain,
+            "points": rows,
+            "definition": ("Williams 전개 1·2항 — σ_ij = K/√(2πr)·f_ij(θ) + T·δ_1iδ_1j. "
+                           "r → 0 에서 발산하므로 **선단 아주 가까이의 값은 물리가 아니다**"),
+        }
+        if p_.sigma_y and p_.sigma_y > 0:
+            rp = CT.plastic_zone(k1, p_.sigma_y, plane_strain)["irwin"]
+            if rp and r_eval < rp:
+                warn.append(item("W130", field="field.r",
+                                 detail=f"평가 반지름 r 이 소성역({rp * f['z']:.4g}) 안이다 — "
+                                        f"그 안에서는 탄성 K-장이 성립하지 않는다. "
+                                        f"r > r_p 에서 보거나 HRR 을 쓸 것"))
+    elif evaluate_at is not None:
+        warn.append(item("W120", field="evaluate_at",
+                         detail='evaluate_at 은 {"r": 양수, "theta_deg"?: } 여야 합니다'))
+
+    # ── HRR (I_n 은 지어내지 않는다) ────────────────────────────────────────
+    if isinstance(hardening, dict) and _num_ok(hardening.get("n")):
+        nn = float(hardening["n"])
+        r1 = r_eval if r_eval else a_si * 0.01
+        blk = CT.hrr_scaling(nn, r1, r1 * 10.0)
+        data["hrr"] = {"n": nn, "reference_r": r1 * f["z"], **blk}
+        j_use = data["J_ssy"]["plane_strain"] if plane_strain else data["J_ssy"]["plane_stress"]
+        if (_num_ok(hardening.get("I_n")) and p_.sigma_y and j_use):
+            amp = CT.hrr_amplitude(j_use / f["energy_area"], nn, float(hardening["I_n"]),
+                                   p_.sigma_y, float(hardening.get("eps_0") or
+                                                     p_.sigma_y / e_mod),
+                                   float(hardening.get("alpha") or 1.0), r1)
+            data["hrr"]["sigma_at_reference_r"] = amp * f["modulus"] if amp else None
+        else:
+            warn.append(item("W120", field="hardening.I_n",
+                             detail="I_n(HRR 진폭 고유값)이 없어 절대 응력을 내지 못했다 — "
+                                    "지수와 반지름 비만 낸다. I_n 은 수치로 구한 값이라 "
+                                    "**문헌 표에서 와야 하고 이 서버가 지어내지 않는다**"))
+    elif hardening is not None:
+        warn.append(item("W120", field="hardening.n",
+                         detail='hardening 은 {"n": 양수, "I_n"?, "alpha"?, "eps_0"?} 여야 합니다'))
+
+    hash_payload = {"laminate": payload, "ply": ply, "crack": crack,
+                    "applied_stress": applied_stress, "applied_shear": applied_shear,
+                    "evaluate_at": evaluate_at, "fracture": fracture, "hardening": hardening}
+    if ENV.contains_nan_inf(data):
+        return ENV.build(data=None, errors=[item("E403", field="data")], warnings=warn,
+                         payload=hash_payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    return ENV.build(data=data, errors=[], warnings=warn, payload=hash_payload,
+                     unit_system=si.unit_system,
+                     assumptions_extra=[
+                         "등방·균질 선형탄성 균열선단 — 직교이방 ply·이종 계면에는 쓰지 않는다",
+                         "K = Y·σ·√(πa) 의 Y 는 형상계수다. 실제 부품 형상이 목록과 다르면 "
+                         "crack.Y 로 직접 줄 것(핸드북 값)",
+                         "소성역·CTOD 는 소규모항복 가정이다 — regime 과 ssy_validity 를 먼저 볼 것",
+                         *_source_assumptions(si),
+                     ], include_debug=include_debug, t0=t0)

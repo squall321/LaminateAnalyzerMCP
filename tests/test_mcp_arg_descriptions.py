@@ -72,11 +72,15 @@ def test_requested_arg_count_is_twenty_two(schemas):
     assert total == 22
 
 
-def test_app_wide_arg_count_matches_gateway(schemas):
-    """게이트웨이 점수판이 세는 136 과 같아야 한다 — 인자가 늘면 설명도 함께 늘려야 한다."""
+def test_app_wide_arg_count_matches_contract(schemas):
+    """살아 있는 스키마의 도구·인자 수가 고정본과 같아야 한다.
+
+    수를 리터럴로 박지 않는다 — 도구를 더할 때 두 곳을 고치게 되고 한쪽이 낡는다.
+    고정본이 유일한 기준이고, 고정본은 일부러 다시 뜰 때만 바뀐다.
+    """
     total = sum(len(schemas[t].get("properties", {})) for t in ALL_TOOLS)
-    assert total == META["arg_count"] == 136
-    assert len(ALL_TOOLS) == META["tool_count"] == 38
+    assert total == META["arg_count"]
+    assert len(ALL_TOOLS) == META["tool_count"]
 
 
 def test_no_tool_is_missing_from_the_contract(schemas):
@@ -85,11 +89,11 @@ def test_no_tool_is_missing_from_the_contract(schemas):
 
 
 def test_app_wide_described_count_is_complete(schemas):
-    """게이트웨이 셈으로 136/136 이다."""
+    """게이트웨이 셈으로 described == args 다 — 설명 없는 인자가 하나도 없다."""
     described = sum(1 for t in ALL_TOOLS
                     for v in schemas[t].get("properties", {}).values()
                     if (v.get("description") or "").strip())
-    assert described == 136
+    assert described == META["arg_count"]
 
 
 def test_description_not_hidden_in_title(schemas):

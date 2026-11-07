@@ -172,6 +172,28 @@ _A_SPAN_OPT = ("굽힘 스팬(길이 단위, 양수) — 주면 부분합성 경
                "역할은 굽힘강성 기여가 아니라 전단 결합이라 CLT ABD 로는 이완 효과가 보이지 않는다.")
 _A_CASE_ID = ("참조 케이스 id — 생략하면 목록을 낸다. 지정하면 완전한 입력 payload 와 폐형해 "
               "기대값을 함께 낸다(get_reference_cases 로 먼저 목록을 보면 된다).")
+# ── §20.1 균열선단 장·소성 ────────────────────────────────────────────────────
+_A_CT_PLY = ("균열이 있는 ply 의 0 기반 색인 — **등방 ply 여야 한다.** 고전 LEFM 의 K 식은 "
+             "등방·균질 가정이라 직교이방 ply 에 쓰면 틀린다(직교이방 선단은 Sih–Paris–Irwin, "
+             "층간은 이종 계면 균열). 유리·구리·수지 같은 층을 지정한다.")
+_A_CT_CRACK = (f'균열 기하 객체 {{{", ".join(_alts([k]) for k in PIPE.CRACK_KEYS)}}} — '
+               f'a 는 균열 크기(길이 단위, 중앙균열이면 반길이·penny 면 반지름), '
+               f'geometry 는 {_alts(sorted(__import__("app.solver.cracktip", fromlist=["x"]).GEOMETRIES))}, '
+               f'width 는 유한폭 형상의 판 폭, thickness 는 판 두께 B(구속 판정에 쓴다), '
+               f'Y·T 는 형상계수와 T-응력을 직접 줄 때만(핸드북 값).')
+_A_CT_STRESS = ("균열면을 여는 원격 응력(응력 단위) — recover_ply_stresses 의 그 ply σ_yy 나 "
+                "solve_prescribed_curvature 의 굽힘응력을 그대로 넣는다. **손으로 K 를 "
+                "계산하지 말 것.** 압축이면 균열이 닫혀 K_I=0 이다.")
+_A_CT_SHEAR = ("균열면을 미끄러뜨리는 원격 전단응력(응력 단위) — 주면 K_II 와 혼합모드 위상각 ψ "
+               "를 함께 낸다. 생략하면 순수 Mode I 다.")
+_A_CT_EVAL = ('응력장을 평가할 자리 {"r": 양수(길이 단위), "theta_deg"?: } — theta_deg 를 '
+              '생략하면 고정 격자(0·30·45·60·90·135·180°)를 전부 낸다. r 이 소성역 안이면 '
+              '탄성 K-장이 성립하지 않으므로 W130 으로 알린다.')
+_A_CT_FRACTURE = ('파괴인성 객체 {"K_Ic": 양수} — 단위는 SI 면 Pa√m, SI_mm 면 MPa√mm 다. '
+                  '주면 K_I/K_Ic 여유를 낸다. 생략하면 K·J 만 낸다.')
+_A_CT_HARDENING = ('소성 경화 객체 {"n": 양수, "I_n"?, "alpha"?, "eps_0"?} — n 은 Ramberg–Osgood '
+                   '경화지수다. HRR 의 반지름 의존 r^(−1/(n+1)) 은 n 만으로 정확하고, 절대 응력은 '
+                   'I_n(수치로 구한 고유값, **문헌 표에서 와야 한다**)이 있어야 나온다.')
 
 def _guarded(fn, payload, **kwargs) -> dict:
     """모든 Tool의 공통 방어선 — 예외를 E501 envelope로 표준화 (stack trace 비노출, §11)."""
@@ -940,6 +962,35 @@ def get_reference_cases(
     """
     return REF.get(case_id)
 
+
+
+@mcp.tool()
+def assess_crack_tip_field(
+    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    ply: Annotated[int, Field(description=_A_CT_PLY)],
+    crack: Annotated[dict, Field(description=_A_CT_CRACK)],
+    applied_stress: Annotated[float, Field(description=_A_CT_STRESS)],
+    applied_shear: Annotated[float | None, Field(description=_A_CT_SHEAR)] = None,
+    evaluate_at: Annotated[dict | None, Field(description=_A_CT_EVAL)] = None,
+    fracture: Annotated[dict | None, Field(description=_A_CT_FRACTURE)] = None,
+    hardening: Annotated[dict | None, Field(description=_A_CT_HARDENING)] = None,
+) -> dict:
+    """**균열선단 장과 소성역** — 이 서버에 K(응력확대계수)가 없던 것을 메운다.
+
+    지금까지 파괴 쪽은 에너지 기반 폐형해(터널크랙 G_ss·O'Brien ERR·BK 혼합모드)만 있어
+    "선단 응력이 얼마냐", "소성역이 두께에 비해 큰가", "LEFM 을 써도 되는가" 를 답할 수
+    없었다. 이 도구가 그 셋을 폐형해로 답한다.
+    K = Y·σ·√(πa) 에서 시작해 **Williams 전개**(K-장 + T-응력), **소성역 셋**
+    (Irwin r_p·Irwin 보정역·Dugdale strip-yield — 정의가 달라 셋을 함께 낸다),
+    **CTOD**(Dugdale 과 그 SSY 극한 K²/Eσ_y), **J = K²/E′**, **HRR 반지름 의존**,
+    **ASTM E399 크기 요건**, **r_p/B 구속**과 **r_p/a 영역**(취성 LEFM ↔ 탄소성)을 낸다.
+    평면응력·평면변형을 **나란히** 낸다 — 전이가 점진적이라 한쪽으로 단정하지 않는다.
+    **등방 ply 전용이다.** 직교이방·층간 계면은 막는다(E100) — 그쪽은 §20.3 이다.
+    σ 는 손으로 계산하지 말고 recover_ply_stresses·solve_prescribed_curvature 에서 받는다.
+    """
+    return _guarded(PIPE.run_crack_tip, laminate, ply=ply, crack=crack,
+                    applied_stress=applied_stress, applied_shear=applied_shear,
+                    evaluate_at=evaluate_at, fracture=fracture, hardening=hardening)
 
 @mcp.tool()
 def get_server_info() -> dict:

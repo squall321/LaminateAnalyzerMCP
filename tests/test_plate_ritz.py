@@ -311,3 +311,168 @@ def test_existing_closed_form_path_is_untouched(iso_case):
     assert env["status"] in ("ok", "warning")
     d = env["data"]
     assert "N_cr" in d and "margin" in d and "method" not in d
+
+
+# ── §23 FSDT — 모드별 정확해와 전단 좌굴 ─────────────────────────────────────
+def _k_cpt(Dm, alpha, beta):
+    return (Dm[0, 0] * alpha ** 4
+            + 2.0 * (Dm[0, 1] + 2.0 * Dm[2, 2]) * alpha ** 2 * beta ** 2
+            + Dm[1, 1] * beta ** 4)
+
+
+@pytest.mark.parametrize("Dm", [ISO, ORT])
+@pytest.mark.parametrize("mn", [(1, 1), (2, 1), (3, 2), (5, 4)])
+def test_fsdt_mode_stiffness_reduces_to_cpt(Dm, mn):
+    """A55·A44 → ∞ 이면 CPT 강성이다. **큰 값에서도 자리를 잃지 않아야 한다** —
+    교과서 꼴 축약은 A55=1e18 에서 100% 틀렸고 이 재배열은 1e-16 이다."""
+    m, n = mn
+    alpha, beta = m * np.pi, n * np.pi
+    cpt = _k_cpt(Dm, alpha, beta)
+    # **수렴은 1/A55 차수다**(물리). 그래서 값 하나를 고정하지 않고 차수를 본다 —
+    # A55 를 1000배 하면 차이가 1000배 줄어야 한다. 고차 모드는 R_s 가 커서 더 느리다.
+    errs = [abs(R.fsdt_mode_stiffness(Dm, s, s, alpha, beta) - cpt) / cpt
+            for s in (1e12, 1e15, 1e18)]
+    # 차수는 **기계 정밀도 바닥 위에서만** 성립한다 — 1e-15 아래로 가면 더 줄 자리가 없다
+    for coarse, fine in zip(errs, errs[1:]):
+        if fine > 1e-15:
+            assert coarse / fine > 300.0, errs
+    assert errs[-1] < 1e-12                      # 끝에서는 기계 정밀도
+    # 그리고 **항상 CPT 보다 작다**(횡전단은 무르게만 만든다)
+    for s in (1e12, 1e15, 1e18):
+        assert R.fsdt_mode_stiffness(Dm, s, s, alpha, beta) <= cpt * (1.0 + 1e-15)
+
+
+def test_fsdt_mode_stiffness_matches_the_3x3_condensation():
+    """정적 축약을 **직접** 풀어 맞댄다 — 재배열이 대수적으로 같은지 본다."""
+    for Dm in (ISO, ORT, ANI):
+        d11, d12, d22, d66 = Dm[0, 0], Dm[0, 1], Dm[1, 1], Dm[2, 2]
+        for a55, a44 in ((100.0, 100.0), (60.0, 24.0), (20.0, 300.0), (5.0, 7.0)):
+            for m, n in ((1, 1), (2, 1), (1, 3), (5, 4)):
+                al, be = m * np.pi, n * np.pi
+                k3 = np.array([
+                    [a55 * al ** 2 + a44 * be ** 2, a55 * al, a44 * be],
+                    [a55 * al, a55 + d11 * al ** 2 + d66 * be ** 2,
+                     (d12 + d66) * al * be],
+                    [a44 * be, (d12 + d66) * al * be,
+                     a44 + d22 * be ** 2 + d66 * al ** 2]])
+                direct = k3[0, 0] - k3[0, 1:] @ np.linalg.solve(k3[1:, 1:], k3[0, 1:])
+                assert R.fsdt_mode_stiffness(Dm, a55, a44, al, be) == pytest.approx(
+                    direct, rel=1e-10)
+
+
+def test_fsdt_is_softer_than_cpt_and_monotone_in_shear_stiffness():
+    """전단이 무를수록 강성이 낮아져야 한다 — 방향이 뒤집히면 부호를 틀린 것이다."""
+    al, be = 2.0 * np.pi, np.pi
+    vals = [R.fsdt_mode_stiffness(ORT, s, 0.4 * s, al, be)
+            for s in (1e12, 1e4, 1e3, 300.0, 100.0, 30.0)]
+    assert all(a > b for a, b in zip(vals, vals[1:])), vals
+    assert vals[0] == pytest.approx(_k_cpt(ORT, al, be), rel=1e-8)   # 1/A55 수렴
+
+
+def test_the_old_first_order_formula_was_non_conservative():
+    """**고친 이유를 숫자로 고정한다**(§23).
+
+    옛 `k_cpt/(1+R_s)` 는 원통 극한·등방 A55=A44 에서는 정확하지만 A55≠A44 거나 D 가
+    직교이방이면 갈리고, 측정 전 구간에서 반올림 밖으로 **보수인 적이 없다**.
+    """
+    from app.solver.interlaminar import shear_flexibility_ratio
+
+    def old(Dm, a55, a44, a, b, m, n):
+        rs = shear_flexibility_ratio(Dm, a55, a44, a, b, m, n)
+        return _k_cpt(Dm, m * np.pi / a, n * np.pi / b) / (1.0 + rs)
+
+    # ① 원통 극한(β→0)에서는 옛 꼴도 정확하다
+    exact = R.fsdt_mode_stiffness(ORT, 50.0, 50.0, 3.0 * np.pi, 1e-9)
+    assert old(ORT, 50.0, 50.0, 1.0, 1e9, 3, 1) == pytest.approx(exact, rel=1e-6)
+    # ② A55≠A44 + 직교이방이면 비보수다
+    strong = np.array([[50.0, 0.8, 0.0], [0.8, 1.0, 0.0], [0.0, 0.0, 0.9]])
+    ex = R.fsdt_mode_stiffness(strong, 20.0, 300.0, np.pi, np.pi)
+    ap = old(strong, 20.0, 300.0, 1.0, 1.0, 1, 1)
+    assert ap / ex > 4.0                       # 실측 5.4배
+    # ③ 반올림 밖에서 보수인 적이 없다
+    worst_cons = 1.0
+    for Dm in (ISO, ORT, strong):
+        for a55, a44 in ((1.0, 1.0), (10.0, 1.0), (1.0, 10.0), (100.0, 100.0)):
+            for m in (1, 2, 5):
+                for n in (1, 2, 5):
+                    ex = R.fsdt_mode_stiffness(Dm, a55, a44, m * np.pi, n * np.pi)
+                    ap = old(Dm, a55, a44, 1.0, 1.0, m, n)
+                    worst_cons = min(worst_cons, ap / ex)
+    assert worst_cons > 1.0 - 1e-9, worst_cons
+
+
+def test_fsdt_ritz_matches_the_closed_form_all_mode_minimum():
+    """**두 독립 경로의 교차 확인** — Ritz 고유값 풀이 vs Navier 모드 스캔.
+
+    전단이 없으면 둘이 같은 문제를 푼다. 부호나 대각 교체가 틀리면 여기서 갈린다.
+    """
+    a, b = 300.0, 200.0
+    big = np.array([[1000.0, 300.0, 0.0], [300.0, 1000.0, 0.0], [0.0, 0.0, 350.0]])
+    for a55, a44 in ((1e9, 1e9), (200.0, 80.0), (40.0, 40.0)):
+        m, n = R.term_counts(a, b, 24)
+        ritz = R.critical_multiplier(big, a, b, 1.0, 0.0, 0.0, m, n,
+                                     transverse_shear=(a55, a44))["positive"]["multiplier"]
+        nav = NAV.buckling_ncr_fsdt(big, a, b, 0.0, a55, a44)["N_cr"]
+        assert ritz == pytest.approx(nav, rel=1e-12)
+
+
+def test_fsdt_lowers_shear_buckling_and_cpt_limit_is_recovered():
+    big = np.array([[1000.0, 300.0, 0.0], [300.0, 1000.0, 0.0], [0.0, 0.0, 350.0]])
+    a, b = 300.0, 200.0
+    cpt = R.buckling_multiplier(big, a, b, 0.0, 0.0, 1.0)["positive"]["multiplier"]
+    stiff = R.buckling_multiplier(big, a, b, 0.0, 0.0, 1.0,
+                                  transverse_shear=(1e12, 1e12))["positive"]["multiplier"]
+    soft = R.buckling_multiplier(big, a, b, 0.0, 0.0, 1.0,
+                                 transverse_shear=(100.0, 40.0))["positive"]["multiplier"]
+    assert stiff == pytest.approx(cpt, rel=1e-9)       # 뻣뻣하면 CPT
+    assert soft < cpt                                   # 무르면 낮다
+
+
+@pytest.fixture(scope="module")
+def sandwich():
+    core = {"type": "orthotropic_2d", "E1": 80.0, "E2": 80.0, "G12": 30.0, "nu12": 0.3,
+            "G13": 40.0, "G23": 16.0}
+    face = {"type": "orthotropic_2d", "E1": 70000.0, "E2": 70000.0, "G12": 26000.0,
+            "nu12": 0.33, "G13": 26000.0, "G23": 26000.0}
+    return {"unit_system": "SI_mm", "laminae": [
+        {"material": face, "angle_deg": 0.0, "thickness": 0.5},
+        {"material": core, "angle_deg": 0.0, "thickness": 10.0},
+        {"material": face, "angle_deg": 0.0, "thickness": 0.5}]}
+
+
+def test_tool_sandwich_shear_buckling_is_far_below_cpt(sandwich):
+    """샌드위치 전단 좌굴 — CPT 만 보면 실측 13배 비보수다(코어 전단 크림핑)."""
+    env = srv.compute_buckling(sandwich, {"Lx": 300.0, "Ly": 200.0}, loads={"Nxy": 1.0})
+    d = env["data"]
+    fs = d["transverse_shear_fsdt"]
+    assert fs["exact"] is True
+    assert d["critical"]["multiplier"] / fs["multiplier"] > 5.0
+    assert d["governing_multiplier"]["value"] == pytest.approx(fs["multiplier"])
+    # 임계 모드가 고차로 옮겨간다 — 크림핑의 표식이다
+    assert fs["mode"][0] > d["critical"]["mode"][0]
+    msgs = " ".join(w.get("message", "") for w in env["warnings"])
+    assert "횡전단 유연성을 넣으면" in msgs
+
+
+def test_tool_fsdt_paths_agree_when_there_is_no_shear(sandwich):
+    """같은 판을 전단 경로와 폐형해 경로로 물으면 FSDT 값이 같아야 한다."""
+    panel = {"Lx": 300.0, "Ly": 200.0}
+    ritz = srv.compute_buckling(sandwich, panel,
+                                loads={"Nx": 1.0})["data"]["transverse_shear_fsdt"]["multiplier"]
+    closed = srv.compute_buckling(sandwich, panel)["data"]["transverse_shear_fsdt"]["N_cr"]
+    assert ritz == pytest.approx(closed, rel=1e-12)
+
+
+def test_tool_refuses_to_claim_exact_fsdt_for_angle_ply(iso_case):
+    """D16/D26 이 있으면 **정확하다고 말하지 않는다** — 커플링이 φ 블록에 들어간다."""
+    _, panel = iso_case
+    pm45 = {"unit_system": "SI_mm", "laminae": [
+        {"thickness": 0.6, "angle_deg": ang,
+         "material": {"type": "orthotropic_2d", "E1": 135000.0, "E2": 10000.0,
+                      "G12": 5000.0, "nu12": 0.3, "G13": 400.0, "G23": 160.0}}
+        for ang in (45, -45, 45)]}
+    d = srv.compute_buckling(pm45, panel, loads={"Nxy": 1.0})["data"]
+    fs = d.get("transverse_shear_fsdt")
+    assert fs is not None and fs["exact"] is False
+    assert "3MN" in fs["definition"] or "담지 않았다" in fs["definition"]
+    assert "정확한 FSDT 전단 좌굴을 내지 않는다" in d["transverse_shear"]["note"]

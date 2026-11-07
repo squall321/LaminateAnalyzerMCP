@@ -537,3 +537,25 @@ R1 이 이 길이다). 이때 `slow_crack_growth` 의 정적 피로 게이트를
 축 성분만 본 `load_factor_to_buckling` 은 전단을 뺀 값이라 비보수다 — 실측 1.35배.
 축이 둘 다 인장이면 블록 전체가 `method: ritz_multi_term` 이고 `delta_T_critical` 이 함께 온다.
 
+## 27. 샌드위치·두꺼운 판의 전단 좌굴 (v0.26.0)
+
+`compute_buckling(loads={...})` 이 횡전단 유연성을 담는다. **`critical.multiplier` 만 읽으면
+샌드위치에서 실측 13.5배 비보수다.**
+
+**읽는 순서**
+1. `governing_multiplier.value` — 판정에 쓸 값이다(전단 두 방향 + FSDT 중 가장 작은 것)
+2. `transverse_shear_fsdt.exact` — `true` 면 모드별 정확해다. `false` 면 D16/D26 이 있어
+   강성비를 걸어 **보수 쪽으로만** 쓴 지시값이다(정확한 값은 담지 않았다)
+3. `transverse_shear_fsdt.mode` — CPT 모드보다 **고차로 옮겨가면** 코어 전단 크림핑이다
+4. `transverse_shear.R_s` — 0.02 초과면 횡전단이 유의하다는 진단 지표다
+
+**무른 코어에서 `converged: false` 는 흔하다.** 크림핑 포화로 고차 모드 강성이 거의 같아
+지배 모드가 축퇴되기 때문이다 — 실측으로 기저를 4배 늘려도 값은 0.67% 만 움직인다.
+`convergence.gap` 을 보고 그 크기를 판단할 것.
+
+**압축만이면 `load_ratio` 경로가 더 낫다** — 모드 스캔이 4096까지 가고 FSDT 전 모드 최소를
+낸다. 두 경로의 FSDT 값은 전단이 없을 때 **1e-16 으로 일치**하므로 교차 확인에 쓸 수 있다.
+
+**`frequency_factor` 는 아직 1차 근사다**(`1/√(1+R_s)`). 좌굴 쪽만 정확해로 바꿨다 —
+진동수는 §17.6.3 의 정의를 그대로 쓴다.
+

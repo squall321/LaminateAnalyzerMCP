@@ -1331,11 +1331,8 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
         cands.append(data["shear_sign_reversed"]["multiplier"])
     elif nxy != 0.0 and data.get("reversed_load_set"):
         cands.append(data["reversed_load_set"]["multiplier"])   # 순수 전단 = 부호 반전
-    data["governing_multiplier"] = {
-        "value": min(cands),
-        "meaning": "전단 부호를 모르면 이 값을 쓴다 — 두 방향 중 약한 쪽이다",
-    }
-    spread = max(cands) / min(cands) if min(cands) > 0 else 1.0
+    sign_cands = list(cands)
+    spread = max(cands) / min(cands) if min(cands) > 0 else 1.0   # 부호만 본다
     if spread > RITZ_SIGN_SPREAD_WARN:
         warnings.append(item("W130", field="governing_multiplier",
                              detail=f"전단 **방향에 따라 임계값이 {spread:.3g}배 갈린다** "
@@ -1364,11 +1361,56 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
     flex = _shear_flexibility(si, D_use, a, b, pos["mode"][0], pos["mode"][1],
                               warnings, si.unit_system)
     if flex:
-        data["transverse_shear"] = {**flex,
-                                    "note": "이 경로는 고전 판이론이라 **보정값을 내지 않는다** — "
-                                            "FSDT 전단 좌굴은 넣지 않았다. R_s 가 유의하면 "
-                                            "압축만으로 load_ratio 경로를 함께 보아 횡전단 보정 "
-                                            "크기를 가늠할 것"}
+        # **FSDT 를 넣는다**(§23). D16=D26=0 이면 전단 유연성이 Ritz 대각에만 들어가므로
+        # 다시 풀어 **정확한** 값을 낸다 — 전단이 없을 때 buckling_ncr_fsdt 와 1e-16 일치.
+        inv_a = 1.0 / units.FROM_SI[si.unit_system]["A"]
+        twisted = float(D_use[0, 2]) != 0.0 or float(D_use[1, 2]) != 0.0
+        fs = (None if twisted else
+              RITZ.buckling_multiplier(D_use, a, b, nx * to_si, ny * to_si, nxy * to_si,
+                                       transverse_shear=(flex["A55"] * inv_a,
+                                                         flex["A44"] * inv_a)))
+        if fs is not None and fs.get("positive"):
+            fsm = fs["positive"]["multiplier"]
+            data["transverse_shear_fsdt"] = {
+                "multiplier": fsm, "loads": _scaled(fsm), "mode": fs["positive"]["mode"],
+                "converged": fs["converged"], "convergence_gap": fs["convergence_gap"],
+                "exact": True,
+                "definition": ("모드별 정확 FSDT 강성(w·φx·φy 3×3 의 정적 축약)을 Ritz 대각에 "
+                               "넣고 다시 푼 값이다. 전단이 없을 때 압축 경로의 "
+                               "transverse_shear_fsdt 와 1e-16 으로 일치한다"),
+            }
+            if fsm < pos["multiplier"] * 0.98:
+                warnings.append(item("W130", field="transverse_shear_fsdt",
+                                     detail=f"횡전단 유연성을 넣으면 좌굴 배수가 "
+                                            f"{pos['multiplier']:.4g} → {fsm:.4g} 로 떨어진다"
+                                            f"({pos['multiplier']/fsm:.3g}배). critical.multiplier "
+                                            f"는 고전 판이론 값이라 그만큼 비보수다 — 판정에는 "
+                                            f"governing_multiplier 를 쓸 것"))
+        if twisted and flex.get("buckling_factor") is not None:
+            # 정확하지는 않지만 **방향은 확실하다**(횡전단은 언제나 무르게 만든다) — 그래서
+            # 지시값을 내고 governing 에 넣는다. 안 내면 headline 이 CPT 에 머물러 비보수다.
+            ind = pos["multiplier"] * flex["buckling_factor"]
+            data["transverse_shear_fsdt"] = {
+                "multiplier": ind, "loads": _scaled(ind), "exact": False,
+                "definition": ("**D16/D26 ≠ 0 이라 정확하지 않다** — 굽힘-비틀림 커플링이 "
+                               "회전(φ) 블록에 들어가 3MN 조립이 필요하고 담지 않았다. "
+                               "CPT 임계 모드에서 구한 모드별 FSDT/CPT 강성비를 걸어 "
+                               "**보수 쪽으로만** 쓴 지시값이다"),
+            }
+        note = ("D16/D26 ≠ 0 이라 **정확한 FSDT 전단 좌굴을 내지 않는다** — 굽힘-비틀림 "
+                "커플링이 회전(φ) 블록에 들어가 3MN 조립이 필요하고 담지 않았다. "
+                "transverse_shear_fsdt 는 강성비를 걸어 보수 쪽으로만 쓴 지시값이다"
+                if twisted else
+                "FSDT 는 transverse_shear_fsdt 에 **정확히** 들어 있다(D16=D26=0 이라 전단 "
+                "유연성이 Ritz 대각에만 들어간다)")
+        data["transverse_shear"] = {**flex, "note": note}
+    if data.get("transverse_shear_fsdt"):
+        sign_cands.append(data["transverse_shear_fsdt"]["multiplier"])
+    data["governing_multiplier"] = {
+        "value": min(sign_cands),
+        "meaning": ("판정에 쓸 값이다 — 전단 두 방향과 횡전단 유연성(FSDT)까지 넣어 가장 "
+                    "작은 것이다. critical.multiplier 는 주어진 부호·고전 판이론 값이다"),
+    }
     hash_payload = {"laminate": payload, "panel": panel, "loads": data["loads_in"],
                     "boundary": boundary}
     if ENV.contains_nan_inf(data):
@@ -1378,7 +1420,8 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
     return ENV.build(data=data, errors=[], warnings=warnings, payload=hash_payload,
                      unit_system=si.unit_system,
                      assumptions_extra=["전단·조합하중 좌굴: 4변 단순지지 다항 이중사인 Ritz "
-                                        "(상계 — 비보수), 고전 판이론(횡전단 미포함)"],
+                                        "(상계 — 비보수). 횡전단은 D16=D26=0 이면 "
+                                        "transverse_shear_fsdt 에 정확히 들어간다(§23)"],
                      include_debug=include_debug, t0=t0)
 
 
@@ -1778,13 +1821,27 @@ def _shear_flexibility(si, D_use, a, b, m, n, warnings, unit_system) -> dict | N
                              detail="G13/G23 미지정 — 면내 G12로 근사했습니다 "
                                     "(실제 G23는 보통 더 작아 R_s를 과소평가 = 비보수)"))
     fA = units.FROM_SI[unit_system]["A"]
+    # **좌굴 보정은 정확해다**(§23) — 모드별 FSDT 유효강성과 CPT 강성의 비다.
+    # 전에는 1/(1+R_s) 였는데 그 꼴은 원통 극한·등방 A55=A44 에서만 정확하고 나머지에서는
+    # 비보수였다(헤드라인 실측 최대 1.165배). R_s 는 진단 지표로 계속 낸다 — 진동수 보정과
+    # 경고 문턱이 그 정의를 쓴다.
+    from app.solver.plate_ritz import fsdt_mode_stiffness
+    alpha, beta = m * np.pi / a, n * np.pi / b
+    k_cpt = (D_use[0, 0] * alpha ** 4
+             + 2.0 * (D_use[0, 1] + 2.0 * D_use[2, 2]) * alpha ** 2 * beta ** 2
+             + D_use[1, 1] * beta ** 4)
+    k_fsdt = fsdt_mode_stiffness(D_use, a55, a44, alpha, beta)
+    buck = (k_fsdt / k_cpt if (k_cpt > 0.0 and math.isfinite(k_fsdt) and k_fsdt > 0.0)
+            else 1.0 / (1.0 + rs))
     return {"A55": a55 * fA, "A44": a44 * fA, "R_s": rs,
             "critical_mode": {"m": m, "n": n},
             "G_transverse_assumed": assumed,
             "frequency_factor": 1.0 / float(np.sqrt(1.0 + rs)),
-            "buckling_factor": 1.0 / (1.0 + rs),
+            "buckling_factor": buck,
             "definition": "R_s = π²·navier(m,n)/(k²·S_eff), S_eff = (A55α²+A44β²)/k², "
-                          "α=m/a·β=n/b. A55/A44는 각도변환+에너지등가(Whitney). 보정은 1차 근사"}
+                          "α=m/a·β=n/b. A55/A44는 각도변환+에너지등가(Whitney). "
+                          "buckling_factor 는 모드별 FSDT **정확해**/CPT 비다(§23). "
+                          "frequency_factor 는 1/√(1+R_s) 1차 근사다"}
 
 
 def run_interlaminar(payload, shear=None, detail: str = "auto",
@@ -2700,13 +2757,36 @@ def _ritz_shear_block(si, d_use, nx_c, ny_c, nxy_c, lx, ly, warnings, field):
     lam_eff = lam_cpt
     flex = _shear_flexibility(si, d_use, lx, ly, mode[0], mode[1], warnings, si.unit_system)
     if flex and flex.get("buckling_factor") is not None:
-        lam_eff = lam_cpt * flex["buckling_factor"]
+        # **D16=D26=0 이면 전단 유연성이 대각에만 들어가므로 다시 풀면 정확하다**(§23).
+        # A55/A44 는 표시 단위로 오므로 SI 로 되돌려 커널에 넘긴다.
+        inv_a = 1.0 / units.FROM_SI[si.unit_system]["A"]
+        a55_si, a44_si = flex["A55"] * inv_a, flex["A44"] * inv_a
+        twisted = float(d_use[0, 2]) != 0.0 or float(d_use[1, 2]) != 0.0
+        fs = (None if twisted else
+              RITZ.buckling_multiplier(d_use, lx, ly, nx, ny, nxy,
+                                       transverse_shear=(a55_si, a44_si)))
+        if fs is not None and fs.get("positive"):
+            lam_eff = fs["positive"]["multiplier"]
+            blk["transverse_shear_fsdt"] = {
+                "multiplier": lam_eff, "mode": fs["positive"]["mode"],
+                "converged": fs["converged"], "convergence_gap": fs["convergence_gap"],
+                "exact": True,
+                "definition": ("w·φx·φy 3×3 의 정적 축약으로 얻은 모드별 정확 FSDT 강성을 "
+                               "Ritz 대각에 넣고 다시 푼 값이다. 전단이 없을 때 "
+                               "buckling_ncr_fsdt(전 모드 최소)와 1e-16 으로 일치한다"),
+            }
+        else:
+            lam_eff = lam_cpt * flex["buckling_factor"]
+            blk["transverse_shear_fsdt"] = {
+                "multiplier": lam_eff, "exact": False,
+                "definition": ("**D16/D26 ≠ 0 이라 정확하지 않다** — 굽힘-비틀림 커플링이 "
+                               "회전(φ) 블록에 들어가 3MN 조립이 필요하고 담지 않았다. "
+                               "CPT 임계 모드에서 구한 FSDT/CPT 강성비를 걸어 **보수 쪽으로만** "
+                               "쓴 지시값이다"),
+            }
         blk["multiplier"] = lam_eff
         blk["multiplier_uncorrected"] = lam_cpt
         blk["shear_flexibility_applied"] = True
-        blk["note_shear_flexibility"] = ("전단 좌굴의 FSDT 해는 넣지 않았다 — 압축 경로의 "
-                                         "1/(1+R_s) 인자를 임계 모드에서 걸어 **보수 쪽으로만** "
-                                         "쓴다. 크기는 지시적이다")
     else:
         blk["shear_flexibility_applied"] = False
     if not res["converged"]:

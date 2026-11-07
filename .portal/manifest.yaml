@@ -1,7 +1,7 @@
 schema_version: 2
 id: laminate_analyzer_mcp
 name: Laminate Analyzer MCP
-version: 0.25.0
+version: 0.26.0
 owner: cae-automation
 status: beta
 app_type: web_app
@@ -70,6 +70,13 @@ description: |
     150×150 에 Nxy=20 N/mm 면 강도 여유 7.82배인데 전단 좌굴 0.0867배(90배 모순),
     축이 둘 다 인장인 자리도 60배다. 열 구속은 전단을 넣으면 ΔT_cr 이 1.01 → 0.75 K
     로 떨어진다(governing_load_factor).
+  - FSDT §23: 횡전단 좌굴 보정을 **모드별 정확해**로 바꿨다 — 기존 N_cr/(1+R_s) 는
+    원통 극한·등방 A55=A44 에서만 정확하고 나머지에서 비보수였다(헤드라인 240 조합 중
+    최악 1.165배, 68개가 1% 초과). 축약을 재배열해 얇은 판에서도 자리를 잃지 않는다
+    (교과서 꼴은 A55=1e18 에서 100% 틀렸다). 전단 좌굴에도 FSDT 를 넣었다 —
+    D16=D26=0 이면 Ritz 대각 교체만으로 정확하고(전단 없을 때 폐형해와 1e-16 일치)
+    실측 샌드위치 순수 전단에서 CPT 가 **13.5배 비보수**다(임계 모드 (2,2)→(11,11)).
+    D16/D26 이 있으면 정확한 값을 담지 않고 보수 쪽 지시값을 exact: false 로 낸다.
   - 지배 파손모드 게이트: 압축 하중에 panel 을 주면 강도·좌굴 여유를 같은 척도로 정렬해
     governing_mode 를 알려준다(실측 410배 모순 봉쇄). 열해석은 N^T 를 노출하고 면내 구속 시
     좌굴 여유·ΔT_cr 을 함께 낸다. compute_buckling·compute_natural_frequencies 는

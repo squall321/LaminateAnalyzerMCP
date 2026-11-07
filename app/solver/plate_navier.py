@@ -95,22 +95,27 @@ def buckling_ncr_fsdt(Dm: np.ndarray, a: float, b: float, load_ratio: float,
                       a55: float, a44: float, hard: int = MODE_HARD_CAP) -> dict:
     """횡전단 유연성을 **모드마다** 걸고 다시 최소화한 임계하중.
 
-    N_fsdt(m,n) = N_cr(m,n)/(1 + R_s(m,n)) 의 전 모드 최소다. CLT 최소 모드에서만
-    보정을 걸면 전단 유연한 샌드위치에서 실측 최대 1.53배(열 경로는 111배) 비보수다
-    — FSDT 임계 모드가 고차 m 으로 옮겨가기 때문이다(적대 검증 PC2-01 계열).
-    m→∞ 에서 N_fsdt → A55 로 포화하므로 **코어 전단 크림핑 한계가 자동으로 잡힌다**.
+    모드별 **정확한** FSDT 유효강성(`plate_ritz.fsdt_mode_stiffness` — w·φx·φy 3×3 의 정적
+    축약)을 쓴다. CLT 최소 모드에서만 보정을 걸면 전단 유연한 샌드위치에서 실측 최대
+    1.53배(열 경로는 111배) 비보수다 — FSDT 임계 모드가 고차 m 으로 옮겨가기 때문이다
+    (적대 검증 PC2-01 계열). m→∞ 에서 A55 로 포화하므로 **코어 전단 크림핑 한계가
+    자동으로 잡힌다**.
+
+    **2026-11-07 — `N_cr/(1+R_s)` 에서 정확해로 바꿨다(§23).** 그 꼴은 원통 극한(β=0)과
+    등방 A55=A44 에서는 정확하지만 A55≠A44 거나 D 가 직교이방이면 갈리고, 측정 전 구간에서
+    **항상 비보수**였다 — 허니컴(A55/A44=2.5) 7.6%, D11/D22=50 에서 12%, 극단 조합 5.4배.
+    `R_s` 는 진단 지표로 계속 보고한다(경고 문턱·진동수 보정이 그 정의를 쓴다).
     """
-    from app.solver.interlaminar import shear_flexibility_ratio
+    from app.solver.plate_ritz import fsdt_mode_stiffness
 
     def fn(m, n):
         denom = (m / a) ** 2 + load_ratio * (n / b) ** 2
         if denom <= 0:
             return None
-        ncr = math.pi ** 2 * _navier_term(Dm, m, n, a, b) / denom
-        rs = shear_flexibility_ratio(Dm, a55, a44, a, b, m, n)
-        if not math.isfinite(rs) or rs < 0:
+        k_eff = fsdt_mode_stiffness(Dm, a55, a44, m * math.pi / a, n * math.pi / b)
+        if not math.isfinite(k_eff) or k_eff <= 0.0:
             return None
-        return ncr / (1.0 + rs)
+        return k_eff / (math.pi ** 2 * denom)
 
     best = _min_over_modes(fn, hard)
     if best is None:
@@ -154,21 +159,25 @@ def buckling_ncr_fsdt_scaled(Dm: np.ndarray, a: float, b: float, load_ratio: flo
     """전 ply 를 배율 s 로 키운 적층의 FSDT 전모드 최소 임계하중.
 
     균일 배율에서 D ∝ s³·A55 ∝ s 는 **정확**하므로(실측 8자리) 적층을 다시 조립하지 않고
-    N(m,n,s) = s³·N_cr(m,n)/(1 + s²·R_s(m,n)) 를 최소화하면 된다. 임계 모드가 배율에 따라
-    옮겨가는 것까지 담는다(적대 검증 PC2-01: s=1 모드 고정은 크림핑 한계를 넘겼다).
+    배율을 먹인 D·A 로 모드별 정확 FSDT 강성을 평가한다. 임계 모드가 배율에 따라 옮겨가는
+    것까지 담는다(적대 검증 PC2-01: s=1 모드 고정은 크림핑 한계를 넘겼다).
+
+    **정확해는 `s³·N/(1+s²R_s)` 로 떨어지지 않는다**(§23) — 분자·분모의 s 차수가 달라서다.
+    그래서 배율을 식에 직접 넣는다.
     """
-    from app.solver.interlaminar import shear_flexibility_ratio
-    s2, s3 = scale * scale, scale ** 3
+    from app.solver.plate_ritz import fsdt_mode_stiffness
+    s3 = scale ** 3
+    dm_s = np.asarray(Dm, dtype=float) * s3
+    a55_s, a44_s = a55 * scale, a44 * scale
 
     def fn(m, n):
         denom = (m / a) ** 2 + load_ratio * (n / b) ** 2
         if denom <= 0:
             return None
-        ncr = math.pi ** 2 * _navier_term(Dm, m, n, a, b) / denom
-        rs = shear_flexibility_ratio(Dm, a55, a44, a, b, m, n)
-        if not math.isfinite(rs) or rs < 0:
+        k_eff = fsdt_mode_stiffness(dm_s, a55_s, a44_s, m * math.pi / a, n * math.pi / b)
+        if not math.isfinite(k_eff) or k_eff <= 0.0:
             return None
-        return s3 * ncr / (1.0 + s2 * rs)
+        return k_eff / (math.pi ** 2 * denom)
 
     best = _min_over_modes(fn, hard)
     if best is None:

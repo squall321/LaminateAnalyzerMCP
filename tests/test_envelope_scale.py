@@ -146,8 +146,14 @@ def test_required_scale_cube_law():
             == pytest.approx(2.0, rel=1e-12))
     # 실제 배율은 R_s ∝ s² 때문에 CLT 폐형해보다 **크다**(얇은 판이라 차이는 작다)
     assert r["required_scale"] >= r["required_scale_clt_only"]
-    assert r["N_cr_scaled"] / r["N_cr_current_clt"] == pytest.approx(
-        r["required_scale"] ** 3 / (1.0 + r["shear_flexibility"]["R_s_scaled"]), rel=1e-12)
+    # **옛 항등식 `s³/(1+s²R_s)` 는 더 쓰지 않는다**(§23) — 그 꼴은 모드별 FSDT 의 근사였고
+    # 비보수였다. 대신 배율 경로가 **적층을 실제로 키워 푼 것과 같다**는 것을 고정한다.
+    s = r["required_scale"]
+    scaled = {"unit_system": "SI_mm",
+              "laminae": [{"material": T300, "angle_deg": a, "thickness": 0.125 * s}
+                          for a in (0.0, 90.0, 90.0, 0.0)]}
+    direct = srv.compute_buckling(scaled, panel=PANEL)["data"]["transverse_shear_fsdt"]["N_cr"]
+    assert r["N_cr_scaled"] == pytest.approx(direct, rel=1e-9)
 
 
 def test_required_scale_respects_boundary():

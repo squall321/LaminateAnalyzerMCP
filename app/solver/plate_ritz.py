@@ -57,6 +57,45 @@ RITZ_EIG_FLOOR = 1.0e-13
 RITZ_EDGE_FRACTION = 0.9
 
 
+def fsdt_mode_stiffness(Dm: np.ndarray, a55: float, a44: float,
+                        alpha: float, beta: float) -> float:
+    """모드 (α, β) 의 **정확한** FSDT 유효 굽힘강성 (계획서 §23).
+
+    Mindlin 기저 w·φx·φy 로 세운 3×3 에서 회전 둘을 정적 축약한 닫힌 형태다.
+
+        p = A55 + D11α² + D66β²,   q = (D12+D66)αβ,   r = A44 + D22β² + D66α²
+        num = r·A55·α²(D11α²+D66β²) + p·A44·β²(D22β²+D66α²)
+              − q²(A55α² + A44β²) + 2q·A55·A44·αβ
+        k_eff = num / (p·r − q²)
+
+    **뺄셈을 남기지 않게 재배열했다.** 교과서 꼴 `K00 − k_wφᵀK_φφ⁻¹k_wφ` 를 그대로 쓰면
+    A55 가 클 때(얇은 판) 큰 수에서 큰 수를 빼서 자리를 잃는다 — 실측으로 A55=1e12 에서
+    1e-5, 1e18 에서 **100%** 틀렸다. 이 꼴은 A55·A44 가 곱으로만 남아 1e18 에서도 CPT
+    극한과 2.9e-16 이다. 서버가 경로를 고르므로 얇은 판에 들어와도 안전해야 한다.
+
+    **기존 `k_cpt/(1+R_s)` 는 근사다.** 원통 극한(β=0)과 등방 A55=A44 에서는 정확하지만
+    A55≠A44 거나 D 가 직교이방이면 갈리고 측정 전 구간에서 **항상 비보수**다 —
+    허니컴(A55/A44=2.5) 7.6%, D11/D22=50 에서 12%, 극단 조합 5.4배.
+
+    **D16/D26 은 들어가지 않는다.** 한 모드 안에서는 `∫sin·cos = 0` 으로 사라지고 모드
+    **사이**만 묶기 때문이다(CPT 와 같은 규칙).
+    """
+    d11, d12 = float(Dm[0, 0]), float(Dm[0, 1])
+    d22, d66 = float(Dm[1, 1]), float(Dm[2, 2])
+    a2, b2 = alpha * alpha, beta * beta
+    p = a55 + d11 * a2 + d66 * b2
+    q = (d12 + d66) * alpha * beta
+    r = a44 + d22 * b2 + d66 * a2
+    den = p * r - q * q
+    if den <= 0.0:
+        return float("nan")
+    num = (r * a55 * a2 * (d11 * a2 + d66 * b2)
+           + p * a44 * b2 * (d22 * b2 + d66 * a2)
+           - q * q * (a55 * a2 + a44 * b2)
+           + 2.0 * q * a55 * a44 * alpha * beta)
+    return num / den
+
+
 def term_counts(a: float, b: float, base: int = RITZ_TERMS_BASE) -> tuple[int, int]:
     """각 변에 쓸 항수. 긴 변일수록 반파장이 여러 개 들어가므로 길이에 비례해 준다."""
     s = min(a, b)
@@ -78,17 +117,28 @@ def _cos_sin(rows: int, cols: int, length: float) -> np.ndarray:
     return np.where(odd, (length / np.pi) * 2.0 * j / den, 0.0)
 
 
-def stiffness(Dm: np.ndarray, a: float, b: float, m_terms: int, n_terms: int) -> np.ndarray:
-    """변형에너지 행렬 K. D16/D26 이 모드를 커플링한다(m+p·n+q 둘 다 홀수)."""
+def stiffness(Dm: np.ndarray, a: float, b: float, m_terms: int, n_terms: int,
+              transverse_shear: tuple[float, float] | None = None) -> np.ndarray:
+    """변형에너지 행렬 K. D16/D26 이 모드를 커플링한다(m+p·n+q 둘 다 홀수).
+
+    `transverse_shear=(A55, A44)` 를 주면 대각을 **정확한 FSDT 유효강성**으로 바꾼다(§23).
+    A55/A44 블록은 전부 대각이고 D16/D26 은 모드 사이만 묶으므로, D16=D26=0 인 적층에서는
+    대각 교체만으로 정확하다 — 비용이 CPT 와 같다. **D16/D26 이 있으면 정확하지 않다**
+    (커플링이 φ 블록에 들어가 3MN 조립이 필요하다) — 부르는 쪽이 막는다.
+    """
     d11, d12, d16 = Dm[0, 0], Dm[0, 1], Dm[0, 2]
     d22, d26 = Dm[1, 1], Dm[1, 2]
     d66 = Dm[2, 2]
     am = np.arange(1, m_terms + 1) * np.pi / a
     bn = np.arange(1, n_terms + 1) * np.pi / b
     AM, BN = np.meshgrid(am, bn, indexing="ij")
-    k = np.diag(((a * b / 4.0) * (d11 * AM ** 4
-                                  + 2.0 * (d12 + 2.0 * d66) * AM ** 2 * BN ** 2
-                                  + d22 * BN ** 4)).ravel())
+    if transverse_shear is None:
+        diag = (d11 * AM ** 4 + 2.0 * (d12 + 2.0 * d66) * AM ** 2 * BN ** 2
+                + d22 * BN ** 4)
+    else:
+        a55, a44 = transverse_shear
+        diag = np.vectorize(lambda al, be: fsdt_mode_stiffness(Dm, a55, a44, al, be))(AM, BN)
+    k = np.diag(((a * b / 4.0) * diag).ravel())
     if abs(d16) + abs(d26) > 0.0:
         sc_x = _cos_sin(m_terms, m_terms, a).T      # ∫sin(m)cos(p) dx
         sc_y = _cos_sin(n_terms, n_terms, b).T      # ∫sin(n)cos(q) dy
@@ -142,12 +192,13 @@ def _dominant_mode(vec: np.ndarray, m_terms: int, n_terms: int) -> tuple[int, in
 
 def critical_multiplier(Dm: np.ndarray, a: float, b: float,
                         nx: float, ny: float, nxy: float,
-                        m_terms: int, n_terms: int) -> dict | None:
+                        m_terms: int, n_terms: int,
+                        transverse_shear: tuple[float, float] | None = None) -> dict | None:
     """주어진 하중 집합을 λ 배 하면 좌굴한다 — 양·음 두 방향의 최소 λ.
 
     전단은 방향이 있어 D16/D26 이 있으면 +Nxy 와 −Nxy 의 임계값이 다르다(실측 최대 7.7배).
     """
-    k = stiffness(Dm, a, b, m_terms, n_terms)
+    k = stiffness(Dm, a, b, m_terms, n_terms, transverse_shear=transverse_shear)
     g = geometric(a, b, m_terms, n_terms, nx, ny, nxy)
     out = _solve_pencil(k, g)
     if out is None:
@@ -169,7 +220,8 @@ def critical_multiplier(Dm: np.ndarray, a: float, b: float,
 
 
 def buckling_multiplier(Dm: np.ndarray, a: float, b: float,
-                        nx: float, ny: float, nxy: float) -> dict | None:
+                        nx: float, ny: float, nxy: float,
+                        transverse_shear: tuple[float, float] | None = None) -> dict | None:
     """두 격자로 풀어 값과 **수렴 간격**을 함께 낸다.
 
     Ritz 는 상계다 — 참값은 보고값 **아래**다. 비등방(D16≠0)은 사인 기저가 비틀림 커플링을
@@ -177,11 +229,14 @@ def buckling_multiplier(Dm: np.ndarray, a: float, b: float,
     """
     m_c, n_c = term_counts(a, b, RITZ_TERMS_BASE)
     m_f, n_f = term_counts(a, b, RITZ_PROBE_BASE)
-    coarse = critical_multiplier(Dm, a, b, nx, ny, nxy, m_c, n_c)
-    fine = critical_multiplier(Dm, a, b, nx, ny, nxy, m_f, n_f)
+    coarse = critical_multiplier(Dm, a, b, nx, ny, nxy, m_c, n_c,
+                                 transverse_shear=transverse_shear)
+    fine = critical_multiplier(Dm, a, b, nx, ny, nxy, m_f, n_f,
+                               transverse_shear=transverse_shear)
     if coarse is None or fine is None:
         return None
     res: dict = {
+        "transverse_shear": transverse_shear is not None,
         "terms": fine["terms"],
         "terms_coarse": coarse["terms"],
         "dof": fine["dof"],

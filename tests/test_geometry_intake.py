@@ -542,12 +542,17 @@ def test_stepforge_notes_are_surfaced():
     assert any("[StepForge]" in w["message"] for w in env["warnings"])
 
 
-def test_outline_notes_are_surfaced_separately():
+def test_reasons_come_from_the_top_level_notes_only():
+    """2026-11-07 합의 — 까닭은 `stackup.notes` 한 자리에만 온다.
+
+    `outline.notes` 라는 칸은 만들지 않기로 했으므로 읽지 않는다. 투기적으로 읽어 두면
+    시험이 '처리된다' 는 거짓 안심을 준다 — 원천이 내지 않는 것은 시험할 것도 없다.
+    """
     s = _panel_raw({"L1": 70.0, "L2": 69.0, "equivalent_square": 69.5})
-    s["outline"] = {"area": 4830.0, "L1": 70.0, "L2": 69.0,
-                    "notes": ["층마다 외곽이 크게 다르다 — 가운데 단면으로 쟀다"]}
+    s["notes"] = ["층마다 외곽이 크게 다르다 — 가운데 단면으로 쟀다"]
+    s["outline"] = {"area": 4830.0, "L1": 70.0, "L2": 69.0}
     env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL}, load_axis="L1")
-    assert any("[StepForge outline]" in n and "층마다 외곽" in n
+    assert any("[StepForge]" in n and "층마다 외곽" in n
                for n in env["data"]["geometry_notes"])
 
 

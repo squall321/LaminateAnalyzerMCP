@@ -216,17 +216,13 @@ def build(stackup: dict, materials: dict | None = None,
     out["panel"] = pan["panel"]
 
     # StepForge 가 남긴 까닭을 **그대로 올린다.** 꼴 ②(넓이는 쟀지만 직사각을 못 쟀다)의
-    # 까닭이 여기 있고, 층별 외곽이 크게 다르다는 알림도 여기 온다. 내 관찰과 구분해 붙인다.
+    # 까닭과 층별 외곽이 크게 다르다는 알림이 **응답 머리의 notes 목록 한 자리에만** 온다
+    # (2026-11-07 합의 — outline.notes 라는 칸은 만들지 않기로 했으므로 읽지 않는다).
+    # 내 관찰과 섞이지 않게 접두를 붙인다.
     if isinstance(stackup, dict):
-        for src_key in ("notes",):
-            for n in stackup.get(src_key) or []:
-                if isinstance(n, str) and n.strip():
-                    out["notes"].append(f"[StepForge] {n}")
-        ol = stackup.get("outline")
-        if isinstance(ol, dict):
-            for n in ol.get("notes") or []:
-                if isinstance(n, str) and n.strip():
-                    out["notes"].append(f"[StepForge outline] {n}")
+        for n in stackup.get("notes") or []:
+            if isinstance(n, str) and n.strip():
+                out["notes"].append(f"[StepForge] {n}")
 
     tc = stackup.get("thickness_check") if isinstance(stackup, dict) else None
     if isinstance(tc, dict):

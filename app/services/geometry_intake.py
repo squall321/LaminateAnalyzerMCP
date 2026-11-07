@@ -40,7 +40,7 @@ STEPFORGE_FIELDS_READ: dict[str, tuple[str, ...]] = {
     "": ("is_stack", "reason", "interference", "for_laminate_analysis",
          "laminae", "unit_system", "gaps", "outline", "thickness_check", "notes"),
     "for_laminate_analysis": ("unit_system", "laminae", "panel"),
-    "for_laminate_analysis.laminae[]": ("thickness", "material_name", "material"),
+    "for_laminate_analysis.laminae[]": ("thickness", "material_name"),
     "for_laminate_analysis.panel": ("L1", "L2", "equivalent_square", "Lx", "Ly"),
     "outline": ("fill",),
     "thickness_check": ("sum_layers", "bbox_along_axis", "agree"),
@@ -48,7 +48,16 @@ STEPFORGE_FIELDS_READ: dict[str, tuple[str, ...]] = {
 }
 # `layers` 는 **읽지 않는다** — `for_laminate_analysis.laminae` 가 같은 값이다.
 # `outline.L1`·`L2`·`L1_axis`·`area`·`c1`·`c2` 도 읽지 않는다 — panel 이 같은 값을 준다.
-# `laminae[].material` 은 `material_name` 이 없을 때의 대안이다(`layers` 꼴을 넘긴 경우).
+#
+# **두 계약은 다른 집합이다.** 내 쪽은 '만지는 칸' 이고 StepForge 의 CONSUMERS 표는
+# '유지해야 하는 칸' 이다. 아래는 만지지만 **값 출처가 아니라 진단용**이라, 그쪽이 내지
+# 않는 칸이어도 되고 그쪽 표에 올라가서도 안 된다(유지할 것이 없다).
+STEPFORGE_FIELDS_DIAGNOSTIC_ONLY: dict[str, tuple[str, ...]] = {
+    # `material` 은 StepForge 응답에 없다. 사람이 `layers[]` 쪽 이름으로 잘못 적어 왔을 때
+    # **무엇이 틀렸는지 말해 주기 위해서만** 본다 — 값으로 쓰지 않는다. 이 서버는 panel 의
+    # 모르는 키도 조용히 무시하지 않고 실패시킨다(같은 태도다).
+    "for_laminate_analysis.laminae[]": ("material",),
+}
 
 # 형상이 원리적으로 알 수 없는 것 — 받지 못하면 laminate 를 완성하지 않는다
 GEOMETRY_CANNOT_KNOW = {
@@ -199,14 +208,32 @@ def build(stackup: dict, materials: dict | None = None,
     laminae, need_mat, need_ang = [], [], []
     for i, lay in enumerate(layers):
         th = lay.get("thickness")
-        name = lay.get("material_name") or lay.get("material")
+        name = lay.get("material_name")
+        # `material` 로 잘못 적어 온 경우를 **조용히 받지 않는다.** 이 서버는 panel 의 모르는
+        # 키도 실패시킨다 — 받아 주면 옳은 키를 영영 모르고, 둘 다 다른 값으로 오면 한쪽을
+        # 조용히 버린다. 무엇이 틀렸는지 말해 주는 쪽이 낫다.
+        stray = lay.get("material")
+        wrong_key = (not name) and isinstance(stray, str) and stray
+        # 둘 다 왔고 **값이 다르면** 한쪽을 버리는 것이다 — 조용히 버리지 않는다.
+        if name and isinstance(stray, str) and stray and stray != name:
+            out["notes"].append(
+                f"laminae[{i}] 에 `material_name: \"{name}\"` 과 "
+                f"`material: \"{stray}\"` 가 **다른 값으로** 왔다 — "
+                f"`material_name` 을 썼고 `material` 은 버렸다. "
+                f"for_laminate_analysis 는 `material_name` 만 쓴다")
         mat = mats.get(name) if name else None
         if th is None:
             out["missing"].append({"what": f"laminae[{i}].thickness",
                                    "why": "두께가 없다", "where": "StepForge"})
             continue
         if mat is None:
-            need_mat.append({"index": i, "material_name": name})
+            row = {"index": i, "material_name": name}
+            if wrong_key:
+                row["wrong_key"] = (
+                    f'이 층은 `material_name` 대신 `material: "{lay["material"]}"` 로 왔다 — '
+                    f'for_laminate_analysis.laminae 는 `material_name` 을 쓴다'
+                    f'(`material` 은 stackup_profile 의 layers[] 쪽 이름이다). 키를 고칠 것')
+            need_mat.append(row)
             continue
         a = float(ang[i]) if ang is not None else (0.0 if mat.get("type") == "isotropic" else None)
         if a is None:
@@ -215,9 +242,12 @@ def build(stackup: dict, materials: dict | None = None,
         laminae.append({"thickness": float(th), "angle_deg": a, "material": mat})
 
     if need_mat:
+        wrong = [r for r in need_mat if r.get("wrong_key")]
         out["missing"].append({
             "what": "materials",
-            "why": GEOMETRY_CANNOT_KNOW["material_properties"],
+            "why": (GEOMETRY_CANNOT_KNOW["material_properties"]
+                    + (f" / 그리고 층 {[r['index'] for r in wrong]} 은 키 이름이 틀렸다"
+                       if wrong else "")),
             "layers": need_mat,
             "where": ("MaterialTwin 에서 이름으로 조회해 materials={이름: 물성} 으로 넣는다. "
                       "이름이 null 이면 StepForge 쪽에 재질이 안 적힌 것이라 "

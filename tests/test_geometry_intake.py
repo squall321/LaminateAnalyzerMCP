@@ -650,6 +650,8 @@ def test_stepforge_fields_read_matches_the_contract():
     assert env["data"]["ready"] is True          # 끝까지 돌아야 읽는 칸이 다 드러난다
 
     declared = {k: set(v) for k, v in GI.STEPFORGE_FIELDS_READ.items()}
+    for k, v in GI.STEPFORGE_FIELDS_DIAGNOSTIC_ONLY.items():
+        declared.setdefault(k, set()).update(v)
     extra = {}
     for path, keys in seen.items():
         allowed = declared.get(path)
@@ -678,7 +680,7 @@ def test_contract_has_no_unused_declarations():
     for s_raw in ({"is_stack": False, "reason": "r"},
                   {"is_stack": False, "interference": [{"x": 1}], "reason": "r"}):
         srv.build_laminate_from_geometry(_Watched(s_raw, seen))
-    # material_name 없이 material 만 — layers 꼴 항목을 블록에 넣은 경우의 대안 경로
+    # `material` 진단 경로 — 값 출처가 아니라 "키가 틀렸다" 를 말해 주려고 본다
     s_alt = _full_stackup()
     s_alt["for_laminate_analysis"]["laminae"] = [
         {"thickness": 1.0, "material": "AL6061"} for _ in range(3)]
@@ -708,3 +710,43 @@ def test_bare_block_form_still_works():
     env = srv.build_laminate_from_geometry(blk, materials={"AL6061": AL}, load_axis="L1")
     assert env["data"]["ready"] is True
     assert env["data"]["panel"] == {"Lx": 70.0, "Ly": 69.0}
+
+
+def test_diagnostic_only_fields_are_not_value_sources():
+    """진단용 칸은 **값으로 쓰이지 않는다** — 그래서 StepForge 표에 올라가지 않아도 된다.
+
+    `material` 은 그쪽 응답에 없는 칸이다. 사람이 `layers[]` 쪽 이름으로 잘못 적어 왔을 때
+    무엇이 틀렸는지 말해 주려고만 본다 — 그것으로 물성을 찾으면 조용히 받아 주는 것이 되고,
+    이 서버는 panel 의 모르는 키도 실패시킨다(같은 태도여야 한다).
+    """
+    assert GI.STEPFORGE_FIELDS_DIAGNOSTIC_ONLY == {
+        "for_laminate_analysis.laminae[]": ("material",)}
+    env = srv.build_laminate_from_geometry(
+        {"unit_system": "SI_mm", "panel": {"L1": 70.0, "L2": 69.0},
+         "laminae": [{"thickness": 1.0, "material": "AL6061"}]},
+        materials={"AL6061": AL}, load_axis="L1")
+    assert env["data"]["ready"] is False            # 값으로 쓰지 않았다
+    diag = [l["wrong_key"] for m in env["data"]["missing"]
+            for l in m.get("layers", []) if l.get("wrong_key")]
+    assert diag and "material_name" in diag[0]      # 무엇이 틀렸는지는 말해 준다
+
+
+def test_disagreeing_material_keys_are_not_discarded_silently():
+    """둘 다 다른 값으로 오면 한쪽을 버리는 것이다 — 조용히 버리지 않는다."""
+    env = srv.build_laminate_from_geometry(
+        {"unit_system": "SI_mm", "panel": {"L1": 70.0, "L2": 69.0},
+         "laminae": [{"thickness": 1.0, "material_name": "AL6061",
+                      "material": "STEEL"}]},
+        materials={"AL6061": AL}, load_axis="L1")
+    assert env["data"]["ready"] is True              # material_name 이 옳은 키다
+    assert any("다른 값으로" in n and "STEEL" in n for n in env["data"]["geometry_notes"])
+
+
+def test_agreeing_material_keys_stay_quiet():
+    env = srv.build_laminate_from_geometry(
+        {"unit_system": "SI_mm", "panel": {"L1": 70.0, "L2": 69.0},
+         "laminae": [{"thickness": 1.0, "material_name": "AL6061",
+                      "material": "AL6061"}]},
+        materials={"AL6061": AL}, load_axis="L1")
+    assert env["data"]["ready"] is True
+    assert not any("다른 값으로" in n for n in env["data"]["geometry_notes"])

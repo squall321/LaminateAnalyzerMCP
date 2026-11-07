@@ -1,9 +1,9 @@
 {
  "_meta": {
-  "captured_from": "10f8441",
+  "captured_from": "032c570",
   "note": "설명을 달기 전 서명에서 뜬 인자 계약. 담는 것은 형·기본값·필수·순서뿐이고 description 은 담지 않는다(설명은 늘어나도 계약은 그대로여야 한다). 서명을 일부러 바꿀 때만 다시 뜬다 — 그때는 커밋에서 이유가 보여야 한다.",
-  "tool_count": 41,
-  "arg_count": 158
+  "tool_count": 42,
+  "arg_count": 166
  },
  "tools": {
   "analyze_laminate": {
@@ -181,6 +181,97 @@
      "default": null
     },
     "slow_crack_growth": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "assess_crack_growth_rate": {
+   "order": [
+    "laminate",
+    "ply",
+    "delta_stress",
+    "growth",
+    "cycle",
+    "stress_ratio",
+    "fracture",
+    "roughness"
+   ],
+   "required": [
+    "delta_stress",
+    "laminate",
+    "ply"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "ply": {
+     "type": "integer",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "delta_stress": {
+     "type": "number",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "growth": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "cycle": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "stress_ratio": {
+     "type": "number",
+     "anyOf": null,
+     "default": 0.0
+    },
+    "fracture": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "roughness": {
      "type": null,
      "anyOf": [
       {

@@ -5320,3 +5320,243 @@ def run_interface_crack(payload, interface, energy_release=None, toughness=None,
                          "R-곡선은 시험 피팅 상수에 종속된다(confidence 로 표시)",
                          *_source_assumptions(si),
                      ], include_debug=include_debug, t0=t0)
+GROWTH_KEYS = ("C", "m", "delta_K_th", "gamma")
+CYCLE_KEYS = ("a_initial", "a_final", "geometry", "width", "Y")
+ROUGHNESS_KEYS = ("hurst", "sigma_0", "length_ratio")
+
+
+def run_crack_growth(payload, ply, delta_stress, growth=None, cycle=None,
+                     stress_ratio=0.0, fracture=None, roughness=None,
+                     include_debug: bool = False) -> dict:
+    """균열성장 — Paris·문턱·응력비·파면 러프니스 (assess_crack_growth_rate, §20.4, B등급)."""
+    from app.solver import crack_growth as CG
+    from app.solver import cracktip as CT
+    t0 = time.perf_counter()
+    si, errors, warnings = VAL.validate_and_convert(payload)
+    if errors:
+        return ENV.build(data=None, errors=errors, warnings=warnings, payload=payload,
+                         unit_system=payload.get("unit_system") if isinstance(payload, dict) else None,
+                         include_debug=include_debug, t0=t0)
+    n_ply = len(si.plies)
+    tosi, f = units.TO_SI[si.unit_system], units.FROM_SI[si.unit_system]
+    err = None
+    if not isinstance(ply, int) or isinstance(ply, bool) or not (0 <= ply < n_ply):
+        err = item("E100", field="ply", detail=f"ply는 0..{n_ply - 1} 정수여야 합니다")
+    elif not _num_ok(delta_stress):
+        err = item("E100", field="delta_stress",
+                   detail="delta_stress(응력 범위 Δσ = σ_max − σ_min)는 양수여야 합니다")
+    elif not (-1.0 < float(stress_ratio) < 1.0):
+        err = item("E100", field="stress_ratio",
+                   detail="stress_ratio R = σ_min/σ_max 는 −1 과 1 사이여야 합니다")
+    elif cycle is not None and (not isinstance(cycle, dict) or set(cycle) - set(CYCLE_KEYS)):
+        err = item("E100", field="cycle",
+                   detail=f'cycle 은 {{{", ".join(CYCLE_KEYS)}}} 중의 키만 받습니다')
+    if err is not None:
+        return ENV.build(data=None, errors=[err], warnings=warnings, payload=payload,
+                         unit_system=si.unit_system, include_debug=include_debug, t0=t0)
+
+    p_ = si.plies[ply]
+    if not p_.is_isotropic:
+        return ENV.build(
+            data=None,
+            errors=[item("E100", field="ply",
+                         detail=f"laminae[{ply}] 가 직교이방입니다 — Paris 법칙의 ΔK 는 등방 "
+                                f"가정입니다. 섬유 복합재의 박리 성장은 G 기반(Paris-type "
+                                f"dA/dN vs ΔG)이라 식이 다르고, 이 서버에는 아직 없습니다")],
+            warnings=warnings, payload=payload, unit_system=si.unit_system,
+            include_debug=include_debug, t0=t0)
+
+    dsig = float(delta_stress) * tosi["modulus"]
+    r_ratio = float(stress_ratio)
+    geom = (cycle or {}).get("geometry", "edge_crack_infinite")
+    if not isinstance(geom, str) or geom not in CT.GEOMETRIES:
+        return ENV.build(data=None, errors=[item("E100", field="cycle.geometry",
+                                                 detail=f"cycle.geometry 는 "
+                                                        f"{sorted(CT.GEOMETRIES)} 중 하나여야 합니다")],
+                         warnings=warnings, payload=payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    a0 = (float(cycle["a_initial"]) * tosi["length"]
+          if cycle is not None and _num_ok(cycle.get("a_initial")) else None)
+    w_si = (float(cycle["width"]) * tosi["length"]
+            if cycle is not None and _num_ok(cycle.get("width")) else None)
+    gf = CT.geometry_factors(geom, a0 if a0 else 1.0, w_si, dsig)
+    if gf is None:
+        return ENV.build(data=None, errors=[item("E100", field="cycle.width",
+                                                 detail=f"geometry={geom} 는 cycle.width 가 필요합니다")],
+                         warnings=warnings, payload=payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    y_fac = (float(cycle["Y"]) if cycle is not None and _num_ok(cycle.get("Y")) else gf["Y"])
+
+    data: dict = {
+        "ply": {"index": ply, "E": p_.E1 * f["modulus"], "nu": p_.nu12, "name": p_.name},
+        "loading": {"delta_stress": float(delta_stress), "stress_ratio": r_ratio,
+                    "geometry": geom, "Y": y_fac},
+        "confidence": {"all_blocks": CG.CONFIDENCE,
+                       "meaning": ("이 도구의 **모든 값이 시험 피팅 상수에 종속된다** — "
+                                   "C·m·ΔK_th·γ·H. 폐형해 확정값(K_T·ABD 등)과 같은 신뢰도로 "
+                                   "쓰지 말 것. notched 의 d0/a0 와 같은 대우다")},
+        "model_split": ("이 서버의 estimate_fatigue_life·estimate_spectrum_life 는 "
+                        "**응력-수명**(Goodman + S-N, Miner)이고 이 도구는 **손상허용**"
+                        "(균열성장)이다. 초기 결함을 가정하는지가 달라 **같은 부품에서 두 답이 "
+                        "자릿수로 갈릴 수 있고 그때는 짧은 쪽이 지배한다**"),
+    }
+    warn = list(warnings)
+
+    if a0 is not None:
+        dk = CT.stress_intensity(dsig, a0, y_fac)
+        data["delta_K"] = {"value": dk * f["stress_intensity"],
+                           "definition": "ΔK = Y·Δσ·√(πa₀) — 현재 결함에서의 하중폭"}
+
+    # ── Paris·문턱·응력비 ──────────────────────────────────────────────────
+    if isinstance(growth, dict):
+        extra = set(growth) - set(GROWTH_KEYS)
+        if extra or not (_num_ok(growth.get("C")) and _num_ok(growth.get("m"))):
+            warn.append(item("W120", field="growth",
+                             detail=f'growth 는 {{{", ".join(GROWTH_KEYS)}}} 이고 C·m 이 '
+                                    f'양수여야 합니다 — 건너뛰었다'))
+        else:
+            c_coeff = float(growth["C"]) * tosi["length"] / tosi["stress_intensity"] ** float(growth["m"])
+            m_p = float(growth["m"])
+            dkth = (float(growth["delta_K_th"]) * tosi["stress_intensity"]
+                    if _num_ok(growth.get("delta_K_th")) else None)
+            gam = float(growth["gamma"]) if _num_ok(growth.get("gamma")) else None
+            blk: dict = {"C": float(growth["C"]), "m": m_p}
+            if dkth is not None:
+                a_th = CG.threshold_flaw_size(dkth, y_fac, dsig)
+                blk["threshold"] = {
+                    "delta_K_th": float(growth["delta_K_th"]),
+                    "flaw_size_threshold": a_th * f["z"] if a_th else None,
+                    "definition": ("a_th = (1/π)(ΔK_th/YΔσ)² — 이보다 작은 결함은 이 하중폭에서 "
+                                   "자라지 않는다(공학적 의미의 무한수명)"),
+                }
+                if a0 is not None and a_th is not None and a0 < a_th:
+                    warn.append(item("W130", field="growth.threshold",
+                                     detail=f"초기 결함 {float(cycle['a_initial']):.4g} 이 문턱 "
+                                            f"결함크기 {a_th * f['z']:.4g} 보다 작다 — **이 하중폭 "
+                                            f"에서는 자라지 않는다.** 다만 ΔK_th 는 응력비·환경에 "
+                                            f"민감한 피팅값이라 안전마진으로 쓰지 말 것"))
+            dk_eff = None
+            if a0 is not None:
+                dk_eff = CT.stress_intensity(dsig, a0, y_fac)
+                if gam is not None:
+                    walk = CG.walker_equivalent(dk_eff, r_ratio, gam)
+                    if walk is not None:
+                        blk["walker"] = {
+                            "gamma": gam, "delta_K_equivalent": walk * f["stress_intensity"],
+                            "amplification": walk / dk_eff if dk_eff > 0 else None,
+                            "definition": ("ΔK_eq = ΔK/(1−R)^(1−γ) — 응력비 효과. γ=1 이면 "
+                                           "보정 없음이고 작을수록 R 의 영향이 크다"),
+                        }
+                        dk_eff = walk
+                rate = CG.paris_rate(c_coeff, m_p, dk_eff, dkth)
+                if rate is not None:
+                    blk["rate"] = {"da_dN": rate["da_dN"] * f["z"],
+                                   "below_threshold": rate["below_threshold"],
+                                   "definition": rate["definition"]}
+            af = (float(cycle["a_final"]) * tosi["length"]
+                  if cycle is not None and _num_ok(cycle.get("a_final")) else None)
+            if a0 is not None and af is not None:
+                cyc = CG.paris_cycles(c_coeff, m_p, y_fac, dsig, a0, af)
+                if cyc is not None:
+                    blk["cycles"] = {k: v for k, v in cyc.items() if k != "confidence"}
+                    # **적분은 문턱을 모른다.** a₀ 가 문턱 아래면 균열이 애초에 시작하지
+                    # 않으므로 반복수와 da/dN=0 이 서로 모순된다 — 내부 정합을 지킨다.
+                    a_th_chk = (CG.threshold_flaw_size(dkth, y_fac, dsig)
+                                if dkth is not None else None)
+                    if a_th_chk is not None and a0 < a_th_chk:
+                        blk["cycles"]["threshold_conflict"] = True
+                        blk["cycles"]["meaning"] = (
+                            "문턱 아래에서 시작하므로 **이 반복수는 뜻이 없다** — Paris 적분은 "
+                            "ΔK_th 를 모르는 식이라 그냥 적분한 값이다. da/dN = 0 과 함께 읽으면 "
+                            "모순이고, 물리적으로는 '자라지 않는다' 가 답이다")
+                        warn.append(item("W130", field="paris.cycles",
+                                         detail=f"**반복수 {cyc['cycles']:.4g} 와 da/dN = 0 이 "
+                                                f"서로 모순이다** — a₀ 가 문턱 아래라 균열이 "
+                                                f"시작하지 않는데 Paris 적분은 문턱을 모르는 식이라 "
+                                                f"유한한 값을 낸다. 이 경우 반복수를 수명으로 "
+                                                f"쓰지 말 것(자라지 않는 것이 답이다)"))
+                    elif a_th_chk is not None:
+                        blk["cycles"]["threshold_conflict"] = False
+            blk["confidence"] = CG.CONFIDENCE
+            data["paris"] = blk
+            lo_m, hi_m = CG.PARIS_M_TYPICAL
+            if not (lo_m <= m_p <= hi_m):
+                warn.append(item("W130", field="growth.m",
+                                 detail=f"Paris 지수 m = {m_p:.3g} 가 통상 범위({lo_m}~{hi_m}) "
+                                        f"밖이다 — 금속은 보통 3~4 다. 반복수가 m 에 "
+                                        f"**지수적으로** 민감하니 피팅을 다시 볼 것"))
+            warn.append(item("W120", field="growth",
+                             detail="C·m·ΔK_th·γ 는 재료·환경·응력비 실측 피팅 상수다 — 같은 "
+                                    "합금도 환경에 따라 C 가 자릿수로 달라진다. 문헌 대표값으로 "
+                                    "수명을 약속하지 말 것"))
+    elif growth is not None:
+        warn.append(item("W120", field="growth",
+                         detail='growth 는 {"C", "m", "delta_K_th"?, "gamma"?} 객체여야 합니다'))
+
+    # ── 임계 결함에서 멈추는지 (K_Ic 교차 게이트) ──────────────────────────
+    if isinstance(fracture, dict) and _num_ok(fracture.get("K_Ic")) and a0 is not None:
+        kic = float(fracture["K_Ic"]) * tosi["stress_intensity"]
+        a_c = (kic / (y_fac * (dsig / max(1.0 - r_ratio, 1e-30)))) ** 2 / math.pi
+        data["critical_flaw_size"] = {
+            "a_c": a_c * f["z"],
+            "basis": "sigma_max = delta_stress/(1 − R)",
+            "definition": ("불안정 파괴가 되는 결함크기 — Paris 적분의 a_f 는 이것을 넘지 "
+                           "않아야 한다(넘으면 그 전에 깨진다)"),
+        }
+        af = (float(cycle["a_final"]) * tosi["length"]
+              if cycle is not None and _num_ok(cycle.get("a_final")) else None)
+        if af is not None and af > a_c:
+            warn.append(item("W130", field="cycle.a_final",
+                             detail=f"**a_final({float(cycle['a_final']):.4g})이 임계 결함크기"
+                                    f"({a_c * f['z']:.4g})를 넘었다** — 거기 닿기 전에 불안정 "
+                                    f"파괴한다. a_final 을 임계 아래로 잡아야 반복수가 뜻을 가진다"))
+
+    # ── 파면 러프니스 (지표 전용) ──────────────────────────────────────────
+    if isinstance(roughness, dict):
+        extra = set(roughness) - set(ROUGHNESS_KEYS)
+        if extra or not _num_ok(roughness.get("hurst")):
+            warn.append(item("W120", field="roughness",
+                             detail=f'roughness 는 {{{", ".join(ROUGHNESS_KEYS)}}} 이고 hurst 가 '
+                                    f'0~1 이어야 합니다 — 건너뛰었다'))
+        else:
+            h = float(roughness["hurst"])
+            blk = {"regime": CG.roughness_regime(h)}
+            if _num_ok(roughness.get("sigma_0")) and _num_ok(roughness.get("length_ratio")):
+                sc = CG.roughness_scaling(float(roughness["sigma_0"]),
+                                          float(roughness["length_ratio"]), h)
+                if sc is not None:
+                    blk["scaling"] = sc
+            data["roughness"] = blk
+            warn.append(item("W130", field="roughness",
+                             detail="**러프니스로 인성·수명을 예측할 수 없다.** 파면 거칠기→인성의 "
+                                    "확립된 폐형해가 없어 이 블록은 측정한 파면을 **되읽는 지표**다 "
+                                    "— H 가 어느 범위냐로 지배 기구를 가늠할 뿐이고, 그 분류의 "
+                                    "경계도 눈금이지 물리적 문턱이 아니다"))
+            lo_h, hi_h = CG.HURST_TYPICAL
+            if not (lo_h <= h <= hi_h):
+                warn.append(item("W120", field="roughness.hurst",
+                                 detail=f"H = {h:.3g} 가 문헌 보고 범위({lo_h}~{hi_h}) 밖이다 — "
+                                        f"측정 길이척도와 분석 방법(구조함수·파워스펙트럼)이 "
+                                        f"H 에 영향을 주므로 그것을 함께 적을 것"))
+    elif roughness is not None:
+        warn.append(item("W120", field="roughness",
+                         detail='roughness 는 {"hurst", "sigma_0"?, "length_ratio"?} 객체여야 합니다'))
+
+    hash_payload = {"laminate": payload, "ply": ply, "delta_stress": delta_stress,
+                    "growth": growth, "cycle": cycle, "stress_ratio": stress_ratio,
+                    "fracture": fracture, "roughness": roughness}
+    if ENV.contains_nan_inf(data):
+        return ENV.build(data=None, errors=[item("E403", field="data")], warnings=warn,
+                         payload=hash_payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    return ENV.build(data=data, errors=[], warnings=warn, payload=hash_payload,
+                     unit_system=si.unit_system,
+                     assumptions_extra=[
+                         "**이 도구의 모든 값은 시험 피팅 상수에 종속된다**(B등급) — 폐형해 "
+                         "확정값과 같은 신뢰도로 쓰지 말 것",
+                         "일정 진폭 반복 가정 — 변진폭은 순서 효과(지연·가속)가 있어 다르다",
+                         "등방 ΔK 기반이다. 섬유 복합재 박리 성장은 G 기반이라 식이 다르다",
+                         "응력-수명(estimate_fatigue_life)과 다른 질문이다 — 두 답이 갈리면 "
+                         "짧은 쪽이 지배한다",
+                         *_source_assumptions(si),
+                     ], include_debug=include_debug, t0=t0)

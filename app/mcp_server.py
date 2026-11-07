@@ -235,6 +235,29 @@ _A_IC_RCURVE = (f'R-곡선 객체 {{{", ".join(_alts([k]) for k in PIPE.RCURVE_K
 _A_IC_POWERLAW = ('멱법칙 지수 객체 {"alpha", "beta"} — (G_I/G_Ic)^α + (G_II/G_IIc)^β 의 두 '
                   '지수다. 생략하면 둘 다 1(선형 상호작용)이다. 재료마다 다르니 시험에서 온 '
                   '값을 쓸 것.')
+# ── §20.4 균열성장 (B등급 — 시험 피팅 상수 종속) ──────────────────────────────
+_A_CG_PLY = ("균열이 있는 ply 의 0 기반 색인 — **등방이어야 한다.** Paris 의 ΔK 는 등방 "
+             "가정이고, 섬유 복합재 박리 성장은 G 기반(dA/dN vs ΔG)이라 식이 다르다.")
+_A_CG_DSTRESS = ("응력 범위 Δσ = σ_max − σ_min (응력 단위, 양수) — recover_ply_stresses 를 "
+                 "두 하중 끝에서 불러 차를 넣는다. estimate_fatigue_life 가 쓰는 "
+                 "loads_max·loads_min 과 같은 사이클이다.")
+_A_CG_GROWTH = (f'Paris 상수 객체 {{{", ".join(_alts([k]) for k in PIPE.GROWTH_KEYS)}}} — '
+                f'da/dN = C(ΔK)^m 의 C(길이/반복, ΔK 단위에 맞춘 값)와 m, 문턱 '
+                f'delta_K_th(응력확대계수 단위), Walker 지수 gamma(0~1)다. '
+                f'**전부 재료·환경·응력비 실측 피팅 상수다** — 문헌 대표값으로 수명을 '
+                f'약속하지 말 것.')
+_A_CG_CYCLE = (f'균열 구간 객체 {{{", ".join(_alts([k]) for k in PIPE.CYCLE_KEYS)}}} — '
+               f'a_initial 에서 a_final 까지의 반복수를 적분한다. geometry·width·Y 는 '
+               f'형상계수용이고 기본은 "edge_crack_infinite" 다. a_final 은 임계 결함크기 '
+               f'아래로 잡아야 반복수가 뜻을 가진다(넘으면 경고한다).')
+_A_CG_R = ("응력비 R = σ_min/σ_max (−1 < R < 1) — growth.gamma 와 함께 주면 Walker 보정 "
+           "ΔK_eq = ΔK/(1−R)^(1−γ) 를 낸다. 기본 0(영-인장)이다.")
+_A_CG_FRACTURE = ('파괴인성 객체 {"K_Ic": 양수} — 주면 불안정 파괴가 되는 임계 결함크기를 내고 '
+                  'cycle.a_final 이 그것을 넘으면 경고한다.')
+_A_CG_ROUGH = ('파면 러프니스 객체 {"hurst", "sigma_0"?, "length_ratio"?} — **예측이 아니라 '
+               '되읽기용 지표다.** 파면 거칠기→인성의 확립된 폐형해가 없어 측정한 Hurst 지수가 '
+               '가리키는 지배 기구만 가늠한다. sigma_0·length_ratio 를 주면 자기아핀 척도 '
+               '거칠기 σ_h = σ₀(L/L₀)^H 도 낸다.')
 
 def _guarded(fn, payload, **kwargs) -> dict:
     """모든 Tool의 공통 방어선 — 예외를 E501 envelope로 표준화 (stack trace 비노출, §11)."""
@@ -1088,6 +1111,36 @@ def assess_interface_crack(
                     energy_release=energy_release, toughness=toughness,
                     reference_length=reference_length, r_curve=r_curve,
                     power_law=power_law)
+
+
+@mcp.tool()
+def assess_crack_growth_rate(
+    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    ply: Annotated[int, Field(description=_A_CG_PLY)],
+    delta_stress: Annotated[float, Field(description=_A_CG_DSTRESS)],
+    growth: Annotated[dict | None, Field(description=_A_CG_GROWTH)] = None,
+    cycle: Annotated[dict | None, Field(description=_A_CG_CYCLE)] = None,
+    stress_ratio: Annotated[float, Field(description=_A_CG_R)] = 0.0,
+    fracture: Annotated[dict | None, Field(description=_A_CG_FRACTURE)] = None,
+    roughness: Annotated[dict | None, Field(description=_A_CG_ROUGH)] = None,
+) -> dict:
+    """**균열성장(손상허용)** — da/dN = C(ΔK)^m. 이 도구는 **전부 B등급이다.**
+
+    식의 모양은 문헌 확립이지만 **값이 시험 피팅 상수에 종속된다**(C·m·ΔK_th·γ·Hurst).
+    그래서 응답의 모든 블록에 `confidence: requires_fitted_constants` 를 달고 폐형해
+    확정값과 갈라 보고한다 — assess_notched_strength 의 d0/a0 와 같은 대우다.
+    내는 것: ΔK, da/dN(문턱 아래면 0), **문턱 결함크기** a_th = (1/π)(ΔK_th/YΔσ)²,
+    Walker 응력비 보정, a₀→a_f 반복수(m=2 는 로그 가지 — §20.2 와 같은 0/0 함정),
+    K_Ic 를 주면 **임계 결함크기 교차 게이트**(a_final 이 그걸 넘으면 경고).
+    **러프니스는 예측식이 아니다** — 파면 거칠기→인성의 확립된 폐형해가 없어 측정한
+    Hurst 지수를 되읽는 지표만 낸다.
+    **응력-수명과 다른 질문이다.** estimate_fatigue_life·estimate_spectrum_life 는
+    Goodman + S-N·Miner 이고 이쪽은 초기 결함을 가정한 균열성장이다 — 같은 부품에서 두
+    답이 자릿수로 갈릴 수 있고 그때는 짧은 쪽이 지배한다.
+    """
+    return _guarded(PIPE.run_crack_growth, laminate, ply=ply, delta_stress=delta_stress,
+                    growth=growth, cycle=cycle, stress_ratio=stress_ratio,
+                    fracture=fracture, roughness=roughness)
 
 @mcp.tool()
 def get_server_info() -> dict:

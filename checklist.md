@@ -189,5 +189,8 @@
       Sih–Paris–Irwin 직교이방 G–K(등방 환원 1/E) · 진동지수 ε·cosh² 항등식 ·
       모드비 기준길이 의존 Δψ=ε·ln(ℓ₂/ℓ₁) · 멱법칙 + BK 두 기준 엇갈림 경고 ·
       R-곡선(B등급 분리 보고) · ±θ 계면 α=β=0 오독 방지. 시험 43개.
-- [ ] 4단계 — B등급 분리 보고 (Paris da/dN·ΔK_th·러프니스 지표)
+- [x] **4단계 — B등급 분리 보고** (`app/solver/crack_growth.py`, `assess_crack_growth_rate`)
+      Paris da/dN·반복수 적분(m=2 로그 가지) · 문턱 결함크기 · Walker 응력비 ·
+      임계 결함크기 교차 게이트 · **문턱-반복수 모순 게이트** · 러프니스 지표(예측 아님).
+      모든 블록에 confidence: requires_fitted_constants. 시험 32개.
 - [ ] 푸시·배포 (포털의 Drive 올리기 알림 대기 — 푸시가 SIF 재빌드를 부른다)

@@ -812,14 +812,73 @@ def test_live_chain_runs_to_shear_buckling():
     assert conv["converged"] is True and conv["truncated"] is False
 
 
-@pytest.mark.parametrize("fill,warns", [(1.0, False), (0.95, False), (0.8, True), (0.5, True)])
-def test_l_shaped_outline_fill_gate(fill, warns):
-    """L 자·구멍 외곽은 fill < 1 이다 — 직사각 이상화가 약해지는 지점을 가린다."""
-    outline = {**LIVE_OUTLINE, "fill": fill, "area": 4830.0 * fill}
-    env = srv.build_laminate_from_geometry(_live_block(outline=outline), materials=LIVE_MAT,
-                                           angles=[0.0, 0.0], load_axis="L1")
-    hit = any("채움비" in w["message"] for w in env["warnings"])
-    assert hit is warns
+# StepForge 가 라이브(포트 9526 · main d2f3c30)에서 불러 적어 준 **실제** 비직사각 외곽.
+# 지어낸 값이 아니다 — 2026-11-07 에 요청해서 받았다.
+LIVE_NONRECT = {
+    # ㄱ자 (100×20 + 20×60, 모서리 20×20 을 공유해 넓이 2800 — 3200 이 아니다)
+    "el": {"area": 2800.0, "L1": 100.0, "L2": 60.0, "L1_axis": [1.0, 0.0, 0.0],
+           "fill": 0.466666667, "equivalent_square": 52.915026221},
+    # 타원 (반지름 60·30) — 곡선이 방향을 정해 L1_axis 가 0.067° 어긋난다
+    "ellipse": {"area": 5654.86677546, "L1": 119.999939469, "L2": 60.00012229,
+                "L1_axis": [0.999999323, -0.001163273, 0.0],
+                "fill": 0.785396959, "equivalent_square": 75.198848232},
+    # 폰 디스플레이 (150×70, 세로 모서리 반경 8) — **거의 직사각이라 조용해야 한다**
+    "phone": {"area": 10445.0619298, "L1": 150.0, "L2": 70.0, "L1_axis": [1.0, 0.0, 0.0],
+              "fill": 0.994767803, "equivalent_square": 102.201085756},
+}
+
+
+@pytest.mark.parametrize("key,warns", [("phone", False), ("ellipse", True), ("el", True)])
+def test_fill_gate_on_real_nonrectangular_outlines(key, warns):
+    """실제 외곽 셋으로 침묵·경고 경계를 박는다.
+
+    폰 디스플레이(모서리 반경 8)는 fill 0.9948 로 **조용해야 한다** — 둥근 모서리까지
+    경고하면 경고가 쓸모를 잃는다. 타원(π/4 = 0.785)과 ㄱ자(0.467)는 걸린다.
+    """
+    src = LIVE_NONRECT[key]
+    outline = {"area": src["area"], "c1": src["L1"] / 2, "c2": src["L2"] / 2,
+               "L1": src["L1"], "L2": src["L2"], "L1_axis": src["L1_axis"],
+               "fill": src["fill"]}
+    panel = {"L1": src["L1"], "L2": src["L2"], "equivalent_square": src["equivalent_square"]}
+    env = srv.build_laminate_from_geometry(_live_block(panel=panel, outline=outline),
+                                           materials=LIVE_MAT, angles=[0.0, 0.0],
+                                           load_axis="L1")
+    pr = env["data"]["panel_resolution"]
+    assert pr["source"] == "stepforge_L1_L2"
+    assert pr["fill"] == pytest.approx(src["fill"])
+    assert pr["L1_axis"] == src["L1_axis"]
+    assert any("채움비" in w["message"] for w in env["warnings"]) is warns
+
+
+@pytest.mark.parametrize("key", sorted(LIVE_NONRECT))
+def test_their_equivalent_square_is_the_root_of_the_area(key):
+    """계약 성질 — `equivalent_square` 는 √넓이다(옛 `L1` 의 값).
+
+    뜻이 또 바뀌면 여기서 걸린다. 실제 라이브 값으로 1e-9 안에서 성립한다.
+    """
+    src = LIVE_NONRECT[key]
+    assert src["equivalent_square"] ** 2 == pytest.approx(src["area"], rel=1e-9)
+    assert src["area"] / (src["L1"] * src["L2"]) == pytest.approx(src["fill"], rel=1e-8)
+
+
+def test_their_ellipse_fill_is_pi_over_four():
+    """타원이면 fill = π/4 다 — 그쪽 테셀레이션이 물리와 맞는지 보는 교차 확인."""
+    import math as _m
+    assert LIVE_NONRECT["ellipse"]["fill"] == pytest.approx(_m.pi / 4.0, rel=1e-5)
+    # 넓이도 π·a·b 와 맞는다
+    assert LIVE_NONRECT["ellipse"]["area"] == pytest.approx(_m.pi * 60.0 * 30.0, rel=1e-9)
+
+
+def test_off_axis_direction_vector_is_read_not_dropped():
+    """타원의 L1_axis 는 0.067° 어긋나 성분이 작다 — 치수 판정으로 걸러지면 안 된다."""
+    src = LIVE_NONRECT["ellipse"]
+    outline = {"area": src["area"], "L1": src["L1"], "L2": src["L2"],
+               "L1_axis": src["L1_axis"], "fill": src["fill"]}
+    panel = {"L1": src["L1"], "L2": src["L2"], "equivalent_square": src["equivalent_square"]}
+    env = srv.build_laminate_from_geometry(_live_block(panel=panel, outline=outline),
+                                           materials=LIVE_MAT, angles=[0.0, 0.0])
+    assert env["data"]["panel_resolution"]["L1_axis"] == src["L1_axis"]
+    assert GI._num(src["L1_axis"][1]) is False       # 음수라 치수 판정은 거른다
 
 
 def test_pose_invariance_through_the_whole_chain():

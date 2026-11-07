@@ -215,6 +215,26 @@ _A_BR_SCG = ('느린 균열성장(응력부식) 객체 {"A", "n", "duration_s"?}
              'A(길이/s)와 n(유리 15~40)이고, duration_s 를 주면 그 시간을 버티는 허용응력을 '
              '역산한다. **A·n 은 습도·온도에 따라 자릿수가 달라지는 실측 피팅 상수다** — '
              '문헌 대표값으로 수명을 약속하지 말 것.')
+# ── §20.3 복합재·계면 균열 ────────────────────────────────────────────────────
+_A_IC_INTERFACE = ("계면의 0 기반 색인 — k 번 계면은 laminae[k] 와 laminae[k+1] 사이다. "
+                   "ply 가 n 장이면 0..n−2 다. assess_free_edge_delamination 의 "
+                   "governing_interface.interface 를 그대로 넣을 수 있다.")
+_A_IC_ERR = (f'에너지방출률 객체 {{{", ".join(_alts([k]) for k in PIPE.ERR_KEYS)}}} — '
+             f'SI 면 J/m², SI_mm 면 N/mm 다. assess_free_edge_delamination 이나 외부 해석의 '
+             f'G 를 그대로 넘긴다. 주면 혼합모드 분배와 기준 판정을 낸다.')
+_A_IC_TOUGH = (f'층간 인성 객체 {{{", ".join(_alts([k]) for k in PIPE.TOUGH_KEYS)}}} — '
+               f'G_Ic·G_IIc 는 에너지/면적, eta 는 Benzeggagh–Kenane 지수(기본 1)다. '
+               f'주면 멱법칙과 BK 두 기준을 함께 내고 서로 다른 답을 주면 경고한다.')
+_A_IC_REFLEN = ("모드비를 적을 기준길이(길이 단위) — **이종 계면에서 모드비는 재료 상수가 "
+                "아니다.** 진동 특이성 때문에 기준길이에 따라 바뀐다(CFRP/수지는 1000배에 "
+                "28도). 생략하면 전체 두께의 1/100 을 쓴다.")
+_A_IC_RCURVE = (f'R-곡선 객체 {{{", ".join(_alts([k]) for k in PIPE.RCURVE_KEYS)}}} — '
+                f'delta_G_bridging 은 정상상태까지 오르는 몫(에너지/면적), bridging_length 는 '
+                f'브리징 길이 척도, delta_a 는 자란 길이다. **시험 피팅 상수에 종속**이라 '
+                f'confidence 로 표시해 분리 보고한다.')
+_A_IC_POWERLAW = ('멱법칙 지수 객체 {"alpha", "beta"} — (G_I/G_Ic)^α + (G_II/G_IIc)^β 의 두 '
+                  '지수다. 생략하면 둘 다 1(선형 상호작용)이다. 재료마다 다르니 시험에서 온 '
+                  '값을 쓸 것.')
 
 def _guarded(fn, payload, **kwargs) -> dict:
     """모든 Tool의 공통 방어선 — 예외를 E501 envelope로 표준화 (stack trace 비노출, §11)."""
@@ -1039,6 +1059,35 @@ def assess_brittle_fracture(
     return _guarded(PIPE.run_brittle_fracture, laminate, ply=ply, fracture=fracture,
                     applied_stress=applied_stress, flaw=flaw, weibull=weibull,
                     slow_crack_growth=slow_crack_growth)
+
+
+@mcp.tool()
+def assess_interface_crack(
+    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    interface: Annotated[int, Field(description=_A_IC_INTERFACE)],
+    energy_release: Annotated[dict | None, Field(description=_A_IC_ERR)] = None,
+    toughness: Annotated[dict | None, Field(description=_A_IC_TOUGH)] = None,
+    reference_length: Annotated[float | None, Field(description=_A_IC_REFLEN)] = None,
+    r_curve: Annotated[dict | None, Field(description=_A_IC_RCURVE)] = None,
+    power_law: Annotated[dict | None, Field(description=_A_IC_POWERLAW)] = None,
+) -> dict:
+    """**복합재·계면 균열** — assess_crack_tip_field(등방)가 막아 둔 자리를 받는다.
+
+    넷을 낸다. ① **직교이방 선단**(Sih–Paris–Irwin) G_I = K_I²·√(a₁₁a₂₂/2)·√(…) —
+    등방을 넣으면 정확히 1/E 로 환원되고, T300/에폭시 섬유방향 균열은 같은 K 에서 G 가
+    등방 대비 **4.66배**다. ratio_to_isotropic 이 1 에서 멀면 등방 K 식을 쓸 수 없다는 뜻이다.
+    ② **진동 특이성** — Dundurs β≠0 이면 선단이 r^(−1/2+iε) 로 진동해 **모드비가 재료 상수가
+    아니다.** ε = (1/2π)ln[(1−β)/(1+β)] 를 내고 기준길이를 1000배 바꿀 때의 모드비 이동을
+    함께 적는다(CFRP/수지 28도). ③ **혼합모드 판정** — 멱법칙과 Benzeggagh–Kenane 을 함께
+    내고 **두 기준이 다른 답을 주면 경고한다**(어느 쪽이 맞는지는 시험이 정한다).
+    ④ **R-곡선**(섬유 브리징) — 두 극한은 정확하지만 중간은 시험 피팅이라 confidence 로
+    분리 보고한다.
+    G 는 assess_free_edge_delamination 에서 받아 넘기면 된다.
+    """
+    return _guarded(PIPE.run_interface_crack, laminate, interface=interface,
+                    energy_release=energy_release, toughness=toughness,
+                    reference_length=reference_length, r_curve=r_curve,
+                    power_law=power_law)
 
 @mcp.tool()
 def get_server_info() -> dict:

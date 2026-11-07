@@ -185,6 +185,9 @@
 - [x] **2단계 — 취성 파괴** (`app/solver/brittle.py`, `assess_brittle_fracture`)
       a_c=(1/π)(K_Ic/Yσ)² · σ_c 역함수 · Weibull P_f·체적효과 · SCG 적분(n=2 로그 가지) ·
       수명 허용응력 역산 · **정적 피로 교차 게이트**. 시험 45개.
-- [ ] 3단계 — 복합재/계면 (혼합모드 분해·Dundurs β 진동 특이성·직교이방 선단·R-곡선)
+- [x] **3단계 — 복합재·계면** (`app/solver/interface_crack.py`, `assess_interface_crack`)
+      Sih–Paris–Irwin 직교이방 G–K(등방 환원 1/E) · 진동지수 ε·cosh² 항등식 ·
+      모드비 기준길이 의존 Δψ=ε·ln(ℓ₂/ℓ₁) · 멱법칙 + BK 두 기준 엇갈림 경고 ·
+      R-곡선(B등급 분리 보고) · ±θ 계면 α=β=0 오독 방지. 시험 43개.
 - [ ] 4단계 — B등급 분리 보고 (Paris da/dN·ΔK_th·러프니스 지표)
 - [ ] 푸시·배포 (포털의 Drive 올리기 알림 대기 — 푸시가 SIF 재빌드를 부른다)

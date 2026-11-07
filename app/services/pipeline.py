@@ -5098,3 +5098,225 @@ def run_brittle_fracture(payload, ply, fracture, applied_stress=None, flaw=None,
                          "(굽힘반경에서 손으로 계산하지 말 것)",
                          *_source_assumptions(si),
                      ], include_debug=include_debug, t0=t0)
+ERR_KEYS = ("G_I", "G_II")
+TOUGH_KEYS = ("G_Ic", "G_IIc", "eta")
+RCURVE_KEYS = ("delta_G_bridging", "bridging_length", "delta_a")
+POWER_LAW_KEYS = ("alpha", "beta")
+
+
+def run_interface_crack(payload, interface, energy_release=None, toughness=None,
+                        reference_length=None, r_curve=None, power_law=None,
+                        include_debug: bool = False) -> dict:
+    """복합재·계면 균열 — 직교이방 G–K·혼합모드·진동 특이성·R-곡선 (§20.3)."""
+    from app.solver import fracture as FR
+    from app.solver import free_edge as FE
+    from app.solver import interface_crack as IC
+    t0 = time.perf_counter()
+    si, errors, warnings = VAL.validate_and_convert(payload)
+    if errors:
+        return ENV.build(data=None, errors=errors, warnings=warnings, payload=payload,
+                         unit_system=payload.get("unit_system") if isinstance(payload, dict) else None,
+                         include_debug=include_debug, t0=t0)
+    n_ply = len(si.plies)
+    tosi, f = units.TO_SI[si.unit_system], units.FROM_SI[si.unit_system]
+    err = None
+    if n_ply < 2:
+        err = item("E100", field="laminae", detail="계면이 있으려면 ply 가 2장 이상이어야 합니다")
+    elif not isinstance(interface, int) or isinstance(interface, bool) \
+            or not (0 <= interface < n_ply - 1):
+        err = item("E100", field="interface",
+                   detail=f"interface 는 0..{n_ply - 2} 정수여야 합니다 "
+                          f"(k 번 계면 = laminae[k] 와 laminae[k+1] 사이)")
+    elif energy_release is not None and (not isinstance(energy_release, dict)
+                                         or set(energy_release) - set(ERR_KEYS)):
+        err = item("E100", field="energy_release",
+                   detail=f'energy_release 는 {{{", ".join(ERR_KEYS)}}} 중의 키만 받습니다')
+    if err is not None:
+        return ENV.build(data=None, errors=[err], warnings=warnings, payload=payload,
+                         unit_system=si.unit_system, include_debug=include_debug, t0=t0)
+
+    lo, hi = si.plies[interface], si.plies[interface + 1]
+    warn = list(warnings)
+
+    # ── 직교이방 선단 (Sih–Paris–Irwin) — 두 ply 각각 ───────────────────────
+    spi = {}
+    for label, p_ in (("lower", lo), ("upper", hi)):
+        c = IC.orthotropic_g_over_k2(p_.E1, p_.E2, p_.G12, p_.nu12)
+        spi[label] = {
+            "ply": interface if label == "lower" else interface + 1,
+            "angle_deg": p_.angle_deg,
+            "G_over_K2": c * f["modulus"] if c else None,   # 1/응력 차원
+            "isotropic_equivalent_1_over_E": 1.0 / p_.E1 * f["modulus"],
+            "ratio_to_isotropic": (c * p_.E1) if c else None,
+        }
+    data: dict = {
+        "interface": {"index": interface,
+                      "between": [lo.angle_deg, hi.angle_deg],
+                      "plies": [interface, interface + 1]},
+        "orthotropic_tip": {
+            **spi,
+            "definition": ("Sih–Paris–Irwin: G_I = K_I²·√(a₁₁a₂₂/2)·√(√(a₂₂/a₁₁) + "
+                           "(2a₁₂+a₆₆)/(2a₁₁)). 등방을 넣으면 정확히 1/E 로 환원된다. "
+                           "ratio_to_isotropic 이 1 에서 멀면 등방 K 식을 쓸 수 없다는 뜻이다"),
+        },
+    }
+    worst_ratio = max((v["ratio_to_isotropic"] for v in spi.values()
+                       if v["ratio_to_isotropic"]), default=None)
+    if worst_ratio is not None and abs(worst_ratio - 1.0) > 0.2:
+        warn.append(item("W130", field="orthotropic_tip",
+                         detail=f"같은 K 에서 G 가 등방 식 대비 최대 {worst_ratio:.3g}배다 — "
+                                f"**이 계면에 assess_crack_tip_field(등방)를 쓰면 그만큼 틀린다.** "
+                                f"그 도구가 직교이방 ply 를 막는 이유다"))
+
+    # ── Dundurs·진동 특이성 ────────────────────────────────────────────────
+    alpha_d, beta_d = FR.dundurs_parameters(lo.E1, lo.nu12, hi.E1, hi.nu12)
+    eps = IC.oscillation_index(beta_d)
+    blk = {"alpha": alpha_d, "beta": beta_d, "oscillation_index": eps,
+           "cosh_sq_pi_eps": IC.oscillation_cosh_sq(beta_d),
+           "definition": ("Dundurs α 는 강성차, β 는 체적거동차다. β≠0 이면 선단 특이성이 "
+                          "r^(−1/2+iε) 로 **진동**해 모드비가 기준길이에 의존한다. "
+                          "ε = (1/2π)ln[(1−β)/(1+β)], cosh²(πε) = 1/(1−β²)")}
+    if not (lo.is_isotropic and hi.is_isotropic):
+        warn.append(item("W130", field="dundurs",
+                         detail="Dundurs α·β 는 **등방 이종체**의 모수다. 직교이방 ply 에는 "
+                                "면내 E1·ν12 를 넣어 근사했을 뿐이라(Suo 의 직교이방 이종 "
+                                "해석이 따로 있다) 진동지수는 규모 지표로만 볼 것"))
+    if (abs(alpha_d) < 1e-12 and abs(beta_d) < 1e-12
+            and abs(lo.angle_deg - hi.angle_deg) > 1e-9):
+        # ±θ 계면은 축방향 불일치가 **정말로** 0 이다 — Dundurs 가 0 인 것이 맞다.
+        # 다만 '불일치 없음 = 문제 없음' 으로 읽히면 안 된다. 그 계면의 구동력은
+        # Q̄16 부호 반전에서 오고, 그것은 자유단 박리 도구가 본다.
+        warn.append(item("W130", field="dundurs",
+                         detail=f"laminae[{interface}]({lo.angle_deg:+.0f}°)와 "
+                                f"laminae[{interface + 1}]({hi.angle_deg:+.0f}°)는 같은 재료의 "
+                                f"각도만 다른 계면이라 Dundurs α=β=0 이다 — **축방향 불일치가 "
+                                f"없다는 뜻이고 '박리 위험이 없다' 는 뜻이 아니다.** ±θ 계면의 "
+                                f"구동력은 Q̄16 부호 반전에서 오고 그것은 "
+                                f"assess_free_edge_delamination 이 본다"))
+    if eps is not None and abs(beta_d) > IC.BETA_OSCILLATION_WARN:
+        ref_si = (float(reference_length) * tosi["length"]
+                  if _num_ok(reference_length) else None)
+        base = ref_si if ref_si else si.total_thickness * IC.DEFAULT_REFERENCE_FRACTION
+        shifts = {f"x{m:g}": math.degrees(IC.mixity_shift(eps, base, base * m))
+                  for m in (10.0, 100.0, 1000.0)}
+        blk["mixity_shift_deg"] = shifts
+        blk["reference_length"] = base * f["z"]
+        blk["reference_length_source"] = "explicit" if ref_si else "auto_h_over_100"
+        warn.append(item("W130", field="dundurs.oscillation_index",
+                         detail=f"β = {beta_d:+.4g} (|β| > {IC.BETA_OSCILLATION_WARN}) 이라 "
+                                f"**모드비가 계면 균열의 재료 상수가 아니다** — 기준길이를 "
+                                f"1000배 바꾸면 {shifts['x1000']:+.3g}도 움직인다. 모드비를 "
+                                f"인용할 때는 기준길이를 반드시 함께 적을 것"))
+    data["dundurs"] = blk
+
+    # ── 혼합모드 (G_I·G_II 를 받았을 때) ───────────────────────────────────
+    if isinstance(energy_release, dict) and any(_num_ok(energy_release.get(k), positive=False)
+                                                for k in ERR_KEYS):
+        g_i = float(energy_release.get("G_I") or 0.0) * tosi["energy_area"]
+        g_ii = float(energy_release.get("G_II") or 0.0) * tosi["energy_area"]
+        mix = IC.mode_mixity_from_g(g_i, g_ii)
+        mblk = {"G_I": g_i * f["energy_area"], "G_II": g_ii * f["energy_area"],
+                "G_total": (g_i + g_ii) * f["energy_area"], **(mix or {})}
+        if isinstance(toughness, dict):
+            extra = set(toughness) - set(TOUGH_KEYS)
+            if extra or not (_num_ok(toughness.get("G_Ic")) and _num_ok(toughness.get("G_IIc"))):
+                warn.append(item("W120", field="toughness",
+                                 detail=f'toughness 는 {{{", ".join(TOUGH_KEYS)}}} 이고 '
+                                        f'G_Ic·G_IIc 가 양수여야 합니다 — 판정을 건너뛰었다'))
+            else:
+                gic = float(toughness["G_Ic"]) * tosi["energy_area"]
+                giic = float(toughness["G_IIc"]) * tosi["energy_area"]
+                al = float((power_law or {}).get("alpha") or 1.0)
+                be = float((power_law or {}).get("beta") or 1.0)
+                idx = IC.power_law_index(g_i, g_ii, gic, giic, al, be)
+                eta = float(toughness.get("eta") or 1.0)
+                g_mix = FE.benzeggagh_kenane(gic, giic,
+                                             g_ii / (g_i + g_ii) if (g_i + g_ii) > 0 else 0.0,
+                                             eta)
+                mblk["criterion"] = {
+                    "power_law_index": idx,
+                    "power_law_exponents": {"alpha": al, "beta": be},
+                    "benzeggagh_kenane_Gc": g_mix * f["energy_area"] if g_mix else None,
+                    "bk_margin": (g_mix / (g_i + g_ii) if g_mix and (g_i + g_ii) > 0 else None),
+                    "bk_eta": eta,
+                    "definition": ("멱법칙 (G_I/G_Ic)^α + (G_II/G_IIc)^β — 1 이면 임계다(α=β=1 이 "
+                                   "기본). Benzeggagh–Kenane 은 혼합모드 인성을 보간한 뒤 "
+                                   "G_total 과 견준다. **두 기준이 다른 답을 주면 둘 다 보고한다** "
+                                   "— 어느 쪽이 맞는지는 시험이 정한다"),
+                }
+                if idx is not None and idx >= 1.0:
+                    warn.append(item("W130", field="energy_release",
+                                     detail=f"**멱법칙 지수 {idx:.4g} ≥ 1 — 이 혼합모드에서 "
+                                            f"박리가 자란다.**"))
+                if (idx is not None and g_mix and (g_i + g_ii) > 0
+                        and (idx >= 1.0) != ((g_i + g_ii) >= g_mix)):
+                    warn.append(item("W130", field="criterion",
+                                     detail=f"**멱법칙과 Benzeggagh–Kenane 이 서로 다른 답을 "
+                                            f"낸다**(멱법칙 지수 {idx:.4g}, BK 여유 "
+                                            f"{g_mix / (g_i + g_ii):.4g}). 혼합모드 기준은 "
+                                            f"재료마다 달라 둘 중 어느 쪽이 맞는지는 시험으로만 "
+                                            f"정해진다 — 보수적인 쪽을 쓸 것"))
+        elif toughness is not None:
+            warn.append(item("W120", field="toughness",
+                             detail='toughness 는 {"G_Ic", "G_IIc", "eta"?} 객체여야 합니다'))
+        data["mixed_mode"] = mblk
+    elif energy_release is not None:
+        warn.append(item("W120", field="energy_release",
+                         detail='energy_release 는 {"G_I", "G_II"} 객체여야 합니다 — '
+                                'assess_free_edge_delamination 의 G 를 넘기면 된다'))
+
+    # ── R-곡선 (B등급 — 분리 보고) ──────────────────────────────────────────
+    if isinstance(r_curve, dict):
+        extra = set(r_curve) - set(RCURVE_KEYS)
+        need = all(_num_ok(r_curve.get(k)) for k in ("delta_G_bridging", "bridging_length"))
+        g_c0 = (float(toughness["G_Ic"]) * tosi["energy_area"]
+                if isinstance(toughness, dict) and _num_ok(toughness.get("G_Ic")) else None)
+        if extra or not need:
+            warn.append(item("W120", field="r_curve",
+                             detail=f'r_curve 는 {{{", ".join(RCURVE_KEYS)}}} 이고 '
+                                    f'delta_G_bridging·bridging_length 가 양수여야 합니다'))
+        elif g_c0 is None:
+            warn.append(item("W120", field="toughness.G_Ic",
+                             detail="R-곡선은 개시 인성 toughness.G_Ic 가 있어야 올려 쌓는다"))
+        else:
+            res = IC.r_curve_bridging(
+                g_c0, float(r_curve["delta_G_bridging"]) * tosi["energy_area"],
+                float(r_curve["bridging_length"]) * tosi["length"],
+                float(r_curve.get("delta_a") or 0.0) * tosi["length"])
+            if res is not None:
+                data["r_curve"] = {
+                    "G_R": res["G_R"] * f["energy_area"],
+                    "G_steady_state": res["G_steady_state"] * f["energy_area"],
+                    "saturation_fraction": res["saturation_fraction"],
+                    "toughening_ratio": res["toughening_ratio"],
+                    "definition": res["definition"],
+                    "confidence": res["confidence"],
+                }
+                warn.append(item("W120", field="r_curve",
+                                 detail="ΔG_b·ℓ_b 는 브리징 법칙에서 오는 **시험 피팅 상수**다. "
+                                        "지수 접근형은 두 극한(개시·정상상태)을 맞춘 모양이라 "
+                                        "다른 법칙도 같은 극한을 준다 — 중간 구간을 믿지 말 것"))
+    elif r_curve is not None:
+        warn.append(item("W120", field="r_curve",
+                         detail='r_curve 는 {"delta_G_bridging", "bridging_length", '
+                                '"delta_a"?} 객체여야 합니다'))
+
+    hash_payload = {"laminate": payload, "interface": interface,
+                    "energy_release": energy_release, "toughness": toughness,
+                    "reference_length": reference_length, "r_curve": r_curve,
+                    "power_law": power_law}
+    if ENV.contains_nan_inf(data):
+        return ENV.build(data=None, errors=[item("E403", field="data")], warnings=warn,
+                         payload=hash_payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    return ENV.build(data=data, errors=[], warnings=warn, payload=hash_payload,
+                     unit_system=si.unit_system,
+                     assumptions_extra=[
+                         "Sih–Paris–Irwin 은 균열이 재료 주축을 따라 있는 배치다 — 기울어진 "
+                         "균열은 이 식이 아니다",
+                         "Dundurs α·β 는 등방 이종체 모수다. 직교이방 ply 에는 면내 E1·ν12 를 "
+                         "넣은 근사라 규모 지표로만 볼 것",
+                         "모드비는 계면 균열에서 재료 상수가 아니다 — 기준길이와 함께만 뜻이 있다",
+                         "R-곡선은 시험 피팅 상수에 종속된다(confidence 로 표시)",
+                         *_source_assumptions(si),
+                     ], include_debug=include_debug, t0=t0)

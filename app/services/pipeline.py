@@ -1176,9 +1176,173 @@ def run_design_rules(payload, contiguity_limit: int = 4, include_debug: bool = F
                      include_debug=include_debug, t0=t0)
 
 
+RITZ_LOAD_KEYS = ("Nx", "Ny", "Nxy")
+# 전단 부호에 따라 임계값이 이 비율 넘게 갈리면 알린다 — D16/D26 이 있으면 실측 최대 7.7배다
+RITZ_SIGN_SPREAD_WARN = 1.05
+
+
+def _check_ritz_loads(loads, load_ratio, applied_Nx, boundary):
+    """`loads` 경로의 입력 검사. 통과면 None, 아니면 오류 항목 하나.
+
+    **모르는 키를 조용히 무시하지 않는다** — panel 과 같은 태도다(GATE-01). `typo_Nxy` 를
+    받아 주면 에이전트는 전단을 걸었다고 믿고 순압축 답을 읽는다.
+    """
+    if not isinstance(loads, dict) or not loads:
+        return item("E100", field="loads",
+                    detail='loads 는 {"Nx":…, "Ny":…, "Nxy":…} 꼴이어야 합니다 '
+                           '(단위 폭당 하중, 압축 양수). 하나 이상 0 이 아니어야 합니다')
+    unknown = sorted(set(loads) - set(RITZ_LOAD_KEYS))
+    if unknown:
+        return item("E100", field="loads",
+                    detail=f"지원하지 않는 키 {unknown} — loads 는 {list(RITZ_LOAD_KEYS)} 만 "
+                           f"받습니다. 조용히 무시하지 않고 실패시킵니다")
+    for k, v in loads.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            return item("E100", field=f"loads.{k}",
+                        detail=f"loads.{k} 는 유한한 숫자여야 합니다 (압축 양수, 인장 음수)")
+    if not any(float(loads.get(k, 0.0)) != 0.0 for k in RITZ_LOAD_KEYS):
+        return item("E100", field="loads",
+                    detail="loads 가 전부 0 입니다 — 좌굴시킬 하중이 없습니다")
+    if load_ratio != 0.0 or applied_Nx is not None:
+        return item("E100", field="loads",
+                    detail="loads 와 load_ratio·applied_Nx 를 함께 줄 수 없습니다 — 하중을 "
+                           "말하는 방식이 둘이면 어느 쪽이 참인지 응답에서 알 수 없습니다. "
+                           "전단이 없으면 load_ratio 를, 있으면 loads 를 쓰세요")
+    from app.solver import plate_navier as NAV
+    if NAV.normalize_boundary(boundary) != ("SS", "SS"):
+        return item("E100", field="boundary",
+                    detail="전단·조합하중 경로는 4변 단순지지(SSSS)만 지원합니다 — 다항 Ritz 의 "
+                           "이중사인 기저가 단순지지 경계를 만족시키기 때문입니다. 고정단 전단 "
+                           "좌굴은 고정보 함수 기저가 필요하고 아직 넣지 않았습니다(없는 답을 "
+                           "만들지 않습니다)")
+    return None
+
+
+def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
+                            boundary, warnings, include_debug, t0) -> dict:
+    """전단·조합하중 좌굴 응답 (§22). λ 는 하중 집합의 배수다 — 1 보다 작으면 이미 좌굴."""
+    from app.solver import plate_ritz as RITZ
+    to_si = units.TO_SI[si.unit_system]["load_n"]
+    nx, ny, nxy = (float(loads.get(k, 0.0)) for k in RITZ_LOAD_KEYS)
+    res = RITZ.buckling_multiplier(D_use, a, b, nx * to_si, ny * to_si, nxy * to_si)
+    if res is None or res.get("positive") is None:
+        return ENV.build(data=None, errors=[item("E100", field="loads",
+                                                 detail="이 하중 집합에서는 좌굴 고유값이 없습니다 — "
+                                                        "전부 인장이면 좌굴하지 않습니다(압축 양수 규약을 "
+                                                        "확인하세요). 단일 모드만 거는 순수 전단은 "
+                                                        "1항으로 풀리지 않으니 이 경로를 쓰는 것이 맞습니다")],
+                         warnings=warnings, payload=payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+
+    def _scaled(mult):
+        return {k: float(loads.get(k, 0.0)) * mult for k in RITZ_LOAD_KEYS}
+
+    pos = res["positive"]
+    data = {
+        "method": "ritz_multi_term",
+        "boundary": boundary,
+        "loads_in": {k: float(loads.get(k, 0.0)) for k in RITZ_LOAD_KEYS},
+        "critical": {
+            "multiplier": pos["multiplier"],
+            "loads": _scaled(pos["multiplier"]),
+            "mode": pos["mode"],
+            "meaning": "작용 하중 집합을 이 배수만큼 키우면 좌굴한다 — 1 보다 작으면 이미 좌굴이다",
+        },
+        "reversed_load_set": ({"multiplier": abs(res["negative"]["multiplier"]),
+                               "mode": res["negative"]["mode"],
+                               "meaning": "하중 집합 **전체**를 반대로 걸었을 때의 배수다. 순수 "
+                                          "전단이면 전단 방향 반전과 같지만, 압축이 섞여 있으면 "
+                                          "인장+반전 전단이라 다른 하중 경우다"}
+                              if res.get("negative") else None),
+        "convergence": {
+            "terms": res["terms"], "terms_coarse": res["terms_coarse"], "dof": res["dof"],
+            "gap": res["convergence_gap"], "converged": res["converged"],
+            "truncated": res["truncated"], "bound": "upper",
+            "meaning": "Ritz 는 변위법이라 **상계**다 — 참값은 보고값 아래에 있다(비보수). gap 은 "
+                       "거친 격자와 조밀 격자의 차이로, 남은 비수렴의 크기를 가리킨다",
+        },
+        "applicability": {**appl, "transverse_shear": "포함하지 않는다(고전 판이론)"},
+        "definition": "w=ΣΣA_mn sin(mπx/a)sin(nπy/b) 의 다항 Ritz. K A = λ G A 를 Cholesky 로 "
+                      "표준 대칭 문제로 바꿔 푼다. Nxy 는 m+p·n+q 가 둘 다 홀수인 모드들을 "
+                      "커플링시켜 1항으로는 고유값이 아예 없다. D16/D26 도 같은 규칙으로 들어간다 "
+                      "— 이 경로는 Navier 경로와 달리 비등방을 근사하지 않고 담는다",
+    }
+    # 전단 부호가 갈리는지 — 압축이 섞여 있으면 Nxy 만 뒤집어 한 번 더 푼다
+    if nxy != 0.0 and (nx != 0.0 or ny != 0.0):
+        flip = RITZ.buckling_multiplier(D_use, a, b, nx * to_si, ny * to_si, -nxy * to_si)
+        if flip is not None and flip.get("positive"):
+            fm = flip["positive"]["multiplier"]
+            data["shear_sign_reversed"] = {
+                "multiplier": fm, "loads": {**_scaled(fm), "Nxy": -nxy * fm},
+                "mode": flip["positive"]["mode"],
+                "convergence_gap": flip["positive"]["convergence_gap"],
+                "meaning": "압축은 그대로 두고 **전단 부호만** 뒤집은 경우다 — D16/D26 이 있으면 "
+                           "이쪽이 더 약할 수 있다",
+            }
+    cands = [data["critical"]["multiplier"]]
+    if data.get("shear_sign_reversed"):
+        cands.append(data["shear_sign_reversed"]["multiplier"])
+    elif nxy != 0.0 and data.get("reversed_load_set"):
+        cands.append(data["reversed_load_set"]["multiplier"])   # 순수 전단 = 부호 반전
+    data["governing_multiplier"] = {
+        "value": min(cands),
+        "meaning": "전단 부호를 모르면 이 값을 쓴다 — 두 방향 중 약한 쪽이다",
+    }
+    spread = max(cands) / min(cands) if min(cands) > 0 else 1.0
+    if spread > RITZ_SIGN_SPREAD_WARN:
+        warnings.append(item("W130", field="governing_multiplier",
+                             detail=f"전단 **방향에 따라 임계값이 {spread:.3g}배 갈린다** "
+                                    f"(D16/D26 굽힘-비틀림 커플링). 전단 부호를 모르면 "
+                                    f"governing_multiplier 를 쓸 것 — critical.multiplier 만 읽으면 "
+                                    f"최대 {spread:.3g}배 비보수다"))
+    if not res["converged"]:
+        warnings.append(item("W130", field="convergence.gap",
+                             detail=f"항수를 늘릴 때 값이 아직 {100*res['convergence_gap']:.2f}% "
+                                    f"움직인다 — 수렴하지 않았다. Ritz 는 상계라 참값은 더 아래이고, "
+                                    f"보고값은 그만큼 **비보수**다. D16/D26 이 크면 사인 기저가 "
+                                    f"비틀림 커플링을 잘 담지 못해 느리게 수렴한다"))
+    # 상한이 규칙을 잘랐다는 것만으로는 경고하지 않는다 — 지배 모드가 기저 안쪽에 넉넉히
+    # 들어가 있으면 답은 맞다(종횡비 100 에서 모드 80/96, 수렴값과 정확히 일치했다).
+    # **기저 끝을 밀 때** 비로소 담지 못한 모드가 있다는 뜻이다.
+    if pos.get("mode_at_basis_edge"):
+        extra = ("" if not res["truncated"] else
+                 f" 항수가 상한({RITZ.RITZ_TERMS_CAP})에 걸려 더 담을 수도 없다 — 전단 지배 모드 "
+                 f"지수는 대체로 0.8·(긴변/짧은변)이라 이 상한은 종횡비 약 120 까지 담는다. "
+                 f"실측 과대평가가 종횡비 200 에서 +17.4% 다. 아주 세장한 띠에서는 이 값을 "
+                 f"상한으로만 볼 것.")
+        warnings.append(item("W130", field="critical.mode",
+                             detail=f"지배 모드 {pos['mode']} 가 기저 끝({res['terms']})을 밀고 있다 — "
+                                    f"담지 못한 더 높은 모드가 참 임계일 수 있고, 그만큼 판이 "
+                                    f"실제보다 강해 보인다(비보수).{extra}"))
+    flex = _shear_flexibility(si, D_use, a, b, pos["mode"][0], pos["mode"][1],
+                              warnings, si.unit_system)
+    if flex:
+        data["transverse_shear"] = {**flex,
+                                    "note": "이 경로는 고전 판이론이라 **보정값을 내지 않는다** — "
+                                            "FSDT 전단 좌굴은 넣지 않았다. R_s 가 유의하면 "
+                                            "압축만으로 load_ratio 경로를 함께 보아 횡전단 보정 "
+                                            "크기를 가늠할 것"}
+    hash_payload = {"laminate": payload, "panel": panel, "loads": data["loads_in"],
+                    "boundary": boundary}
+    if ENV.contains_nan_inf(data):
+        return ENV.build(data=None, errors=[item("E403", field="data")], warnings=warnings,
+                         payload=hash_payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    return ENV.build(data=data, errors=[], warnings=warnings, payload=hash_payload,
+                     unit_system=si.unit_system,
+                     assumptions_extra=["전단·조합하중 좌굴: 4변 단순지지 다항 이중사인 Ritz "
+                                        "(상계 — 비보수), 고전 판이론(횡전단 미포함)"],
+                     include_debug=include_debug, t0=t0)
+
+
 def run_buckling(payload, panel, load_ratio: float = 0.0, applied_Nx=None,
-                 boundary: str = "simply_supported", include_debug: bool = False) -> dict:
-    """직교이방 판 좌굴 임계 (compute_buckling Tool, §17.5.2 · 경계조건 확장 §19.5)."""
+                 boundary: str = "simply_supported", loads=None,
+                 include_debug: bool = False) -> dict:
+    """직교이방 판 좌굴 임계 (compute_buckling Tool, §17.5.2 · 경계조건 확장 §19.5).
+
+    `loads` 를 주면 **전단·조합하중 경로**(다항 Ritz, §22)로 간다 — Nxy 는 사인 모드들을
+    서로 커플링시켜 1항으로는 풀 수 없다. 기존 `load_ratio` 경로는 그대로다.
+    """
     from app.solver import plate_navier as NAV
     t0 = time.perf_counter()
     si, errors, warnings = VAL.validate_and_convert(payload)
@@ -1205,6 +1369,11 @@ def run_buckling(payload, panel, load_ratio: float = 0.0, applied_Nx=None,
                                                  detail="applied_Nx는 압축 크기(양수)여야 합니다")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
+    if loads is not None:
+        bad = _check_ritz_loads(loads, load_ratio, applied_Nx, boundary)
+        if bad is not None:
+            return ENV.build(data=None, errors=[bad], warnings=warnings, payload=payload,
+                             unit_system=si.unit_system, include_debug=include_debug, t0=t0)
 
     bpairs = NAV.normalize_boundary(boundary)
     if bpairs is None:
@@ -1217,6 +1386,9 @@ def run_buckling(payload, panel, load_ratio: float = 0.0, applied_Nx=None,
 
     D_use, appl, h, _ = _bending_stiffness_for_navier(si, warnings)
     _compliant_core_gate(si, min(a, b), warnings, "짧은 변")   # §19.12
+    if loads is not None:
+        return _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
+                                       boundary, warnings, include_debug, t0)
     if bpairs != ("SS", "SS"):
         res = NAV.scan_ritz_buckling(D_use, a, b, float(load_ratio), boundary,
                                      NAV.CLAMPED_MODE_LIMIT)

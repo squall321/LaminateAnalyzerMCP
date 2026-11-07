@@ -1,7 +1,7 @@
 schema_version: 2
 id: laminate_analyzer_mcp
 name: Laminate Analyzer MCP
-version: 0.23.0
+version: 0.24.0
 owner: cae-automation
 status: beta
 app_type: web_app
@@ -55,6 +55,15 @@ description: |
     등가 정사각으로만 오면 종횡비를 잃는데 **오차 방향이 도구마다 반대다**(좌굴 18.6배
     보수 / 순응층 게이트는 5.82배 과대평가 경고가 아예 안 뜸) — 그대로 경고한다.
     읽는 칸은 양방향 계약으로 고정했다(그쪽 CONSUMERS 표 ↔ 내 STEPFORGE_FIELDS_READ 거울).
+  - 전단 좌굴 §22: compute_buckling 이 loads={"Nx","Ny","Nxy"} 를 받으면 다항 이중사인
+    Ritz 로 푼다 — Nxy 는 사인 모드들을 커플링시켜 **1항으로는 고유값이 아예 없다**(그래서
+    §19.18 에서 유보했던 자리다). D16/D26 도 근사하지 않고 담는다. 검증: 등방 정사각
+    k_s=9.3246(문헌 9.34), 순압축이 기존 Navier 폐형해와 상대차 0, 고전 상호작용식
+    Nx/Nx_cr+(Nxy/Nxy_cr)²=1 을 0.07% 로 맞춤. D16/D26 블록은 문헌값이 없어 에너지를
+    직접 수치적분해 검산했다(격자 2배마다 4.00배 수렴). **Ritz 는 상계라 비보수**이므로
+    두 격자의 수렴 간격과 기저 끝 절단을 함께 보고한다. 전단은 부호가 있어 D16/D26 이
+    있으면 ±Nxy 임계값이 갈린다(실제 ±45 탄소 판 실측 4.96배) — governing_multiplier 를
+    쓸 것. SSSS 전용·고전 판이론(고정단 전단은 E100 으로 거절한다).
   - 지배 파손모드 게이트: 압축 하중에 panel 을 주면 강도·좌굴 여유를 같은 척도로 정렬해
     governing_mode 를 알려준다(실측 410배 모순 봉쇄). 열해석은 N^T 를 노출하고 면내 구속 시
     좌굴 여유·ΔT_cr 을 함께 낸다. compute_buckling·compute_natural_frequencies 는

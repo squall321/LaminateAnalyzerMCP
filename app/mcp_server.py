@@ -108,6 +108,11 @@ _A_LOAD_RATIO = ("2축 하중비 R = Ny/Nx (무차원, 압축 양수 규약). 0 
                  "1 이면 등2축이다. 음수면 횡방향 인장이다.")
 _A_APPLIED_NX = ("작용 압축 하중 크기 Nx (양수, 단위 폭당 힘/길이) — 주면 여유율을 함께 낸다. "
                  "판정에는 margin.governing_factor(횡전단 보정 포함)를 쓸 것.")
+_A_RITZ_LOADS = (f'전단을 포함한 하중 집합 {{{", ".join(_alts([k]) for k in PIPE.RITZ_LOAD_KEYS)}}} '
+                 f'(단위 폭당 힘/길이, 압축 양수·인장 음수). **주면 다항 Ritz 전단 좌굴 경로**로 '
+                 f'간다 — Nxy 는 사인 모드들을 커플링시켜 1항으로는 고유값이 아예 없다. '
+                 f'응답의 critical.multiplier 는 이 집합의 배수이고 1 보다 작으면 이미 좌굴이다. '
+                 f'load_ratio·applied_Nx 와 함께 줄 수 없다(E100). SSSS 전용.')
 _A_BOUNDARY = (f"판 경계조건 — {_alts(NAV.BOUNDARIES)} 또는 S·C 네 글자 코드"
                f"(앞 두 글자 = x변, 뒤 두 글자 = y변, 예 \"CCSS\"). 변 쌍은 "
                f"{_alts(NAV.BEAM_PAIRS)} 다. 단순지지 외에는 1항 Ritz **상계**라 비보수다. "
@@ -526,6 +531,7 @@ def compute_buckling(
     load_ratio: Annotated[float, Field(description=_A_LOAD_RATIO)] = 0.0,
     applied_Nx: Annotated[float | None, Field(description=_A_APPLIED_NX)] = None,
     boundary: Annotated[str, Field(description=_A_BOUNDARY)] = "simply_supported",
+    loads: Annotated[dict | None, Field(description=_A_RITZ_LOADS)] = None,
 ) -> dict:
     """직교이방 판의 좌굴 임계하중 N_cr.
 
@@ -540,9 +546,16 @@ def compute_buckling(
     **자유변(F)은 거부한다** — 1항 Ritz 가 강체 모드를 놓쳐 6.4배 비보수가 된다(E100).
     비대칭 적층은 축소강성 D*로 근사(W130), D16/D26 유의 시 경고(W130).
     횡전단 유연성이 유의하면(R_s>0.02) corrected_N_cr(1차 FSDT 보정)을 함께 반환한다.
+    **전단·조합하중은 `loads={"Nx","Ny","Nxy"}`** — 다항 이중사인 Ritz 로 푼다(§22).
+    Nxy 는 m+p·n+q 가 둘 다 홀수인 모드들을 커플링시켜 **1항으로는 고유값이 아예 없다**.
+    이 경로는 D16/D26 도 근사하지 않고 담는다. 검증: 등방 정사각 k_s=9.3248(문헌 9.34),
+    순압축 k=4.000000(Navier 폐형해 일치), 상호작용 Nx/Nx_cr+(Nxy/Nxy_cr)²=1 을 0.07% 로 맞춤.
+    **Ritz 는 상계라 비보수다** — convergence.gap(두 격자 차이)과 converged 를 함께 읽을 것.
+    D16/D26 이 있으면 **전단 부호에 따라 임계값이 갈린다**(실측 최대 7.7배) — 부호를 모르면
+    governing_multiplier 를 쓴다. SSSS 전용이고 횡전단은 담지 않는다(고전 판이론).
     """
     return _guarded(PIPE.run_buckling, laminate, panel=panel, load_ratio=load_ratio,
-                    boundary=boundary,
+                    boundary=boundary, loads=loads,
                     applied_Nx=applied_Nx)
 
 

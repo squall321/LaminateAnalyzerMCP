@@ -1,0 +1,313 @@
+# 전단·조합하중 좌굴(다항 Ritz, §22) — 문헌·에너지적분·기존 폐형해 세 경로로 맞댄다
+"""**D16/D26 블록에는 문헌값이 없다.** 등방·직교이방 케이스에서는 그 블록이 아예 실행되지
+않으므로 "통과하는 검증되지 않은 코드" 가 된다. 그래서 에너지를 **직접 수치적분**해 행렬과
+맞대는 시험을 둔다 — 격자를 조밀화할 때 차이가 2차로 줄어드는 것까지 본다.
+
+1항으로는 전단을 못 본다는 것(유보 이유)도 시험으로 고정한다 — 그 성질이 깨지면 누군가
+기저를 잘못 건드린 것이다.
+"""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+import app.mcp_server as srv
+from app.services import pipeline as PIPE
+from app.solver import plate_navier as NAV
+from app.solver import plate_ritz as R
+
+ISO = np.array([[1.0, 0.3, 0.0], [0.3, 1.0, 0.0], [0.0, 0.0, 0.35]])
+ORT = np.array([[10.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.0, 1.2]])
+ANI = np.array([[6.0, 2.0, 1.8], [2.0, 6.0, 1.8], [1.8, 1.8, 2.5]])
+
+# 문헌 전단 좌굴계수 k_s = N_xy,cr·b²/(π²D) — 등방 단순지지
+K_S_SQUARE = 9.325          # a/b = 1
+K_S_INFINITE_STRIP = 5.34   # a/b → ∞
+
+
+def _k_s(mult, b, d_ref):
+    return mult * b * b / (np.pi ** 2 * d_ref)
+
+
+# ── 커널: 문헌 ────────────────────────────────────────────────────────────────
+def test_isotropic_square_shear_matches_literature():
+    r = R.critical_multiplier(ISO, 1.0, 1.0, 0.0, 0.0, 1.0, 20, 16)
+    assert _k_s(r["positive"]["multiplier"], 1.0, 1.0) == pytest.approx(K_S_SQUARE, rel=5e-4)
+
+
+def test_aspect_ratio_descends_toward_infinite_strip():
+    ks = [_k_s(R.critical_multiplier(ISO, ar, 1.0, 0.0, 0.0, 1.0,
+                                     *R.term_counts(ar, 1.0, 18))["positive"]["multiplier"],
+               1.0, 1.0)
+          for ar in (1.0, 2.0, 3.0, 5.0, 8.0, 20.0)]
+    assert all(a > b for a, b in zip(ks, ks[1:])), ks      # 단조 감소
+    assert ks[-1] == pytest.approx(K_S_INFINITE_STRIP, rel=2e-3)
+
+
+def test_single_term_cannot_see_shear():
+    """유보 이유 그 자체 — 1항이면 전단 고유값이 **하나도 없다**."""
+    r = R.critical_multiplier(ISO, 1.0, 1.0, 0.0, 0.0, 1.0, 1, 1)
+    assert r["positive"] is None and r["negative"] is None
+    # 압축은 1항으로도 보인다 — 못 보는 것이 전단뿐임을 가른다
+    c = R.critical_multiplier(ISO, 1.0, 1.0, 1.0, 0.0, 0.0, 1, 1)
+    assert c["positive"] is not None
+
+
+def test_coupling_integral_vanishes_for_even_parity():
+    cs = R._cos_sin(6, 6, 2.0)
+    for i in range(6):
+        for j in range(6):
+            if (i + j) % 2 == 0:          # i,j 는 0 기반이라 i+j 짝수 = (i+1)+(j+1) 짝수
+                assert cs[i, j] == 0.0
+            else:
+                assert cs[i, j] != 0.0
+
+
+# ── 커널: 기존 폐형해와 교차 ────────────────────────────────────────────────
+@pytest.mark.parametrize("Dm", [ISO, ORT])
+@pytest.mark.parametrize("ab", [(1.0, 1.0), (2.0, 1.0), (1.0, 3.0)])
+def test_pure_compression_matches_navier_closed_form(Dm, ab):
+    """전단이 없으면 이 커널은 기존 Navier 폐형해와 **같은 값**이어야 한다."""
+    a, b = ab
+    m, n = R.term_counts(a, b, 24)
+    ritz = R.critical_multiplier(Dm, a, b, 1.0, 0.0, 0.0, m, n)["positive"]["multiplier"]
+    nav = NAV.buckling_ncr(Dm, a, b, 0.0)["N_cr"]
+    assert ritz == pytest.approx(nav, rel=1e-12)
+
+
+def test_classical_interaction_curve():
+    """Nx/Nx_cr + (Nxy/Nxy_cr)² = 1 — 조합하중 경로의 독립 검증(등방 경험식)."""
+    m, n = R.term_counts(1.0, 1.0, 24)
+    nxcr = R.critical_multiplier(ISO, 1, 1, 1.0, 0, 0, m, n)["positive"]["multiplier"]
+    nscr = R.critical_multiplier(ISO, 1, 1, 0, 0, 1.0, m, n)["positive"]["multiplier"]
+    for ratio in (0.25, 0.5, 1.0, 2.0, 4.0):
+        lam = R.critical_multiplier(ISO, 1, 1, 1.0, 0, ratio, m, n)["positive"]["multiplier"]
+        assert lam / nxcr + (lam * ratio / nscr) ** 2 == pytest.approx(1.0, abs=5e-3)
+
+
+def test_orientation_swap_is_invariant():
+    """Lx↔Ly 를 바꾸고 D 를 전치하면 같은 판이다 — D16/D26 블록까지 성립해야 한다."""
+    def transposed(D):
+        return np.array([[D[1, 1], D[0, 1], D[1, 2]],
+                         [D[0, 1], D[0, 0], D[0, 2]],
+                         [D[1, 2], D[0, 2], D[2, 2]]])
+    for Dm in (ORT, ANI):
+        for a, b in ((2.5, 1.0), (1.0, 3.7)):
+            one = R.buckling_multiplier(Dm, a, b, 0.0, 0.0, 1.0)["positive"]["multiplier"]
+            two = R.buckling_multiplier(transposed(Dm), b, a, 0.0, 0.0, 1.0)["positive"]["multiplier"]
+            assert one == pytest.approx(two, rel=1e-12)
+
+
+# ── 커널: 에너지 적분 (D16/D26 의 유일한 검증 경로) ─────────────────────────
+def _energy_by_quadrature(Dm, a, b, m_terms, n_terms, coeff, nx, ny, nxy, nq):
+    """행렬과 **무관한** 경로로 에너지를 적분한다."""
+    d11, d12, d16 = Dm[0, 0], Dm[0, 1], Dm[0, 2]
+    d22, d26 = Dm[1, 1], Dm[1, 2]
+    d66 = Dm[2, 2]
+    x = np.linspace(0.0, a, nq)
+    y = np.linspace(0.0, b, nq)
+    X, Y = np.meshgrid(x, y, indexing="ij")
+    wxx = np.zeros_like(X); wyy = np.zeros_like(X); wxy = np.zeros_like(X)
+    wx = np.zeros_like(X); wy = np.zeros_like(X)
+    k = 0
+    for mi in range(1, m_terms + 1):
+        for ni in range(1, n_terms + 1):
+            c = coeff[k]; k += 1
+            am = mi * np.pi / a; bn = ni * np.pi / b
+            s1, c1 = np.sin(am * X), np.cos(am * X)
+            s2, c2 = np.sin(bn * Y), np.cos(bn * Y)
+            wxx += c * (-am * am) * s1 * s2
+            wyy += c * (-bn * bn) * s1 * s2
+            wxy += c * (am * bn) * c1 * c2
+            wx += c * am * c1 * s2
+            wy += c * bn * s1 * c2
+    u = (d11 * wxx ** 2 + 2 * d12 * wxx * wyy + d22 * wyy ** 2
+         + 4 * d16 * wxx * wxy + 4 * d26 * wyy * wxy + 4 * d66 * wxy ** 2)
+    g = nx * wx ** 2 + ny * wy ** 2 + 2 * nxy * wx * wy
+    def area(f):
+        return np.trapezoid(np.trapezoid(f, y, axis=1), x)
+    return 0.5 * area(u), 0.5 * area(g)
+
+
+@pytest.mark.parametrize("Dm", [ISO, ANI])
+@pytest.mark.parametrize("ab", [(1.0, 1.0), (2.3, 0.7)])
+def test_energy_matrices_match_direct_quadrature(Dm, ab):
+    a, b = ab
+    m = n = 5
+    coeff = np.cos(np.arange(m * n) * 1.7) + 0.3      # 결정론적 비자명 계수
+    k_mat = 0.5 * coeff @ R.stiffness(Dm, a, b, m, n) @ coeff
+    g_mat = 0.5 * coeff @ R.geometric(a, b, m, n, 1.3, -0.4, 0.9) @ coeff
+    u_q, g_q = _energy_by_quadrature(Dm, a, b, m, n, coeff, 1.3, -0.4, 0.9, 801)
+    assert k_mat == pytest.approx(u_q, rel=1e-5)
+    assert g_mat == pytest.approx(g_q, rel=1e-6)
+
+
+def test_quadrature_gap_is_integration_error_not_formulation_error():
+    """남은 차이가 **적분 오차**임을 수렴 차수로 보인다 — 격자 2배마다 4배 줄어야 한다."""
+    m = n = 5
+    coeff = np.cos(np.arange(m * n) * 1.7) + 0.3
+    k_mat = 0.5 * coeff @ R.stiffness(ANI, 1.0, 1.0, m, n) @ coeff
+    rels = []
+    for nq in (201, 401, 801, 1601):
+        u_q, _ = _energy_by_quadrature(ANI, 1.0, 1.0, m, n, coeff, 1.0, 0.0, 0.0, nq)
+        rels.append(abs(k_mat - u_q) / abs(u_q))
+    for coarse, fine in zip(rels, rels[1:]):
+        assert coarse / fine == pytest.approx(4.0, rel=0.05)
+
+
+# ── 커널: 부호 비대칭과 수렴 보고 ──────────────────────────────────────────
+def test_balanced_laminate_has_symmetric_shear_directions():
+    for Dm in (ISO, ORT):
+        r = R.buckling_multiplier(Dm, 1.0, 1.0, 0.0, 0.0, 1.0)
+        assert r["positive"]["multiplier"] == pytest.approx(
+            abs(r["negative"]["multiplier"]), rel=1e-12)
+
+
+def test_bend_twist_coupling_splits_the_two_shear_directions():
+    r = R.buckling_multiplier(ANI, 1.0, 1.0, 0.0, 0.0, 1.0)
+    hi, lo = r["positive"]["multiplier"], abs(r["negative"]["multiplier"])
+    assert hi / lo > 2.0, (hi, lo)        # 실측 2.43배
+
+
+def test_convergence_gap_separates_converged_from_not():
+    """등방·직교이방은 수렴하고 비등방은 안 한다 — 문턱이 실측에서 나왔다."""
+    assert R.buckling_multiplier(ISO, 1.0, 1.0, 0, 0, 1.0)["converged"] is True
+    assert R.buckling_multiplier(ORT, 1.0, 1.0, 0, 0, 1.0)["converged"] is True
+    assert R.buckling_multiplier(ANI, 1.0, 1.0, 0, 0, 1.0)["converged"] is False
+
+
+def test_term_counts_follow_each_side_and_respect_the_cap():
+    assert R.term_counts(1.0, 1.0) == (R.RITZ_TERMS_BASE, R.RITZ_TERMS_BASE)
+    m, n = R.term_counts(20.0, 1.0)
+    assert m == 28 and n == R.RITZ_TERMS_BASE
+    assert R.term_counts(1.0, 20.0) == (n, m)            # 방향 대칭
+    assert max(R.term_counts(1000.0, 1.0)) == R.RITZ_TERMS_CAP
+
+
+def test_truncation_is_reported_as_an_upper_bound():
+    r = R.buckling_multiplier(ISO, 1000.0, 1.0, 0.0, 0.0, 1.0)
+    assert r["truncated"] is True
+    assert r["bound"] == "upper"
+    assert r["positive"]["mode_at_basis_edge"] is True
+
+
+# ── 도구 경로 ───────────────────────────────────────────────────────────────
+@pytest.fixture(scope="module")
+def iso_case():
+    c = srv.get_reference_cases("isotropic_square_buckling")["input"]
+    return c["laminate"], c["panel"]
+
+
+def test_tool_shear_path_reproduces_literature(iso_case):
+    lam, panel = iso_case
+    env = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0})
+    assert env["status"] == "ok"
+    d = env["data"]
+    e, nu, h, b = 70000.0, 0.3, 2.0, 200.0
+    d_ref = e * h ** 3 / (12 * (1 - nu ** 2))
+    assert _k_s(d["critical"]["multiplier"], b, d_ref) == pytest.approx(K_S_SQUARE, rel=5e-4)
+    assert d["method"] == "ritz_multi_term"
+    assert d["convergence"]["converged"] is True
+
+
+def test_tool_pure_compression_agrees_with_the_closed_form_path(iso_case):
+    """같은 판을 두 경로로 물으면 같은 답이어야 한다 — 기준 케이스 값까지."""
+    lam, panel = iso_case
+    ritz = srv.compute_buckling(lam, panel, loads={"Nx": 1.0})["data"]["critical"]["multiplier"]
+    navier = srv.compute_buckling(lam, panel)["data"]["N_cr"]
+    expected = srv.get_reference_cases("isotropic_square_buckling")["expected"]["N_cr_N_per_mm"]
+    assert ritz == pytest.approx(navier, rel=1e-12)
+    assert ritz == pytest.approx(expected, rel=1e-9)
+
+
+def test_tool_reports_both_shear_directions_and_the_weaker_one(iso_case):
+    _, panel = iso_case
+    pm45 = {"unit_system": "SI_mm", "laminae": [
+        {"thickness": 0.2, "angle_deg": ang,
+         "material": {"type": "orthotropic_2d", "E1": 135000.0, "E2": 10000.0,
+                      "G12": 5000.0, "nu12": 0.3}} for ang in (45, -45, 45)]}
+    env = srv.compute_buckling(pm45, panel, loads={"Nxy": 1.0})
+    d = env["data"]
+    hi = d["critical"]["multiplier"]
+    lo = d["reversed_load_set"]["multiplier"]
+    assert hi / lo > 2.0                                   # 실측 4.96배
+    assert d["governing_multiplier"]["value"] == pytest.approx(min(hi, lo))
+    msgs = " ".join(w.get("message", "") for w in env["warnings"])
+    assert "방향에 따라" in msgs and "비보수" in msgs
+    assert d["convergence"]["converged"] is False
+
+
+def test_tool_stays_quiet_about_sign_for_a_balanced_laminate(iso_case):
+    """침묵 시험 — 등방 판에서는 부호 경고가 **뜨지 않아야** 한다."""
+    lam, panel = iso_case
+    env = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0})
+    msgs = " ".join(w.get("message", "") for w in env["warnings"])
+    assert "방향에 따라" not in msgs
+    assert "수렴하지 않았다" not in msgs
+
+
+def test_basis_edge_warning_only_when_the_mode_presses_it(iso_case, monkeypatch):
+    lam, panel = iso_case
+    quiet = srv.compute_buckling(lam, {"Lx": 2000.0, "Ly": 200.0}, loads={"Nxy": 1.0})
+    assert all("기저 끝" not in (w.get("message") or "") for w in quiet["warnings"])
+    monkeypatch.setattr(R, "RITZ_TERMS_CAP", 12)
+    loud = srv.compute_buckling(lam, {"Lx": 6000.0, "Ly": 200.0}, loads={"Nxy": 1.0})
+    assert any("기저 끝" in (w.get("message") or "") for w in loud["warnings"])
+    assert loud["data"]["convergence"]["truncated"] is True
+
+
+def test_combined_load_interaction_through_the_tool(iso_case):
+    lam, panel = iso_case
+    nxcr = srv.compute_buckling(lam, panel, loads={"Nx": 1.0})["data"]["critical"]["multiplier"]
+    nscr = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0})["data"]["critical"]["multiplier"]
+    d = srv.compute_buckling(lam, panel, loads={"Nx": 1.0, "Nxy": 1.0})["data"]
+    lam_c = d["critical"]["multiplier"]
+    assert lam_c < nxcr                                     # 전단이 섞이면 더 일찍 좌굴
+    assert lam_c / nxcr + (lam_c / nscr) ** 2 == pytest.approx(1.0, abs=5e-3)
+    assert d["critical"]["loads"]["Nxy"] == pytest.approx(lam_c)
+
+
+def test_tool_determinism(iso_case):
+    lam, panel = iso_case
+    one, two = (json.dumps(srv.compute_buckling(lam, panel, loads={"Nx": 0.3, "Nxy": 1.0}),
+                           sort_keys=True, ensure_ascii=False) for _ in range(2))
+    assert one == two
+
+
+# ── 거부 ───────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("kwargs,field", [
+    ({"loads": {"Nxy": 1.0, "typo_Nx": 9.0}}, "loads"),
+    ({"loads": {"Nx": 0.0, "Ny": 0.0}}, "loads"),
+    ({"loads": {}}, "loads"),
+    ({"loads": {"Nxy": "1"}}, "loads.Nxy"),
+    ({"loads": {"Nxy": float("inf")}}, "loads.Nxy"),
+    ({"loads": {"Nxy": 1.0}, "load_ratio": 0.5}, "loads"),
+    ({"loads": {"Nxy": 1.0}, "applied_Nx": 10.0}, "loads"),
+    ({"loads": {"Nxy": 1.0}, "boundary": "clamped"}, "boundary"),
+    ({"loads": {"Nx": -1.0}}, "loads"),
+])
+def test_refusals_are_explicit(iso_case, kwargs, field):
+    lam, panel = iso_case
+    env = srv.compute_buckling(lam, panel, **kwargs)
+    assert env["status"] == "error"
+    assert env["errors"][0]["code"] == "E100"
+    assert env["errors"][0]["field"] == field
+
+
+def test_load_keys_are_declared_once(iso_case):
+    """허용 키가 상수에서 온다 — 도구 설명과 검증이 어긋나지 않게."""
+    assert PIPE.RITZ_LOAD_KEYS == ("Nx", "Ny", "Nxy")
+    desc = srv.compute_buckling.__doc__ or ""
+    for k in PIPE.RITZ_LOAD_KEYS:
+        assert k in desc
+
+
+def test_existing_closed_form_path_is_untouched(iso_case):
+    """loads 를 안 주면 예전 응답 그대로여야 한다 — 회귀 방지."""
+    lam, panel = iso_case
+    env = srv.compute_buckling(lam, panel, load_ratio=0.0, applied_Nx=40.0)
+    assert env["status"] in ("ok", "warning")
+    d = env["data"]
+    assert "N_cr" in d and "margin" in d and "method" not in d

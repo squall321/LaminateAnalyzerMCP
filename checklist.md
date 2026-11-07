@@ -161,4 +161,15 @@
 - [x] 도구 넷 · 인자 22개에 inputSchema description (Annotated + Field)
 - [x] 시험 — 설명 빠짐 0 · 인자 계약 불변 · 허용값이 상수와 일치 (`tests/test_mcp_arg_descriptions.py`)
 - [x] 전체 회귀 581개 통과 · 응답 결정론 불변
-- [ ] dev SIF 교체 후 게이트웨이 `/tools-map` arg_scores 확인 (described ≥ 22, 넷이 worst 에 없음)
+- [x] dev SIF 교체 후 게이트웨이 `/tools-map` arg_scores 확인 (described 22, 넷이 worst 에 없음)
+
+## 세션 7 — 인자 설명 앱 전체 확장 (2026-11-07)
+
+- [x] 38 도구 전체 인자 계약 고정본 (`_meta.captured_from` = 113405d, description 미포함)
+- [x] 남은 허용값 상수화 (EDGE_CONDITIONS · MICRO_MODELS · MOISTURE_MODES · JOINT_TYPES ·
+      ENVELOPE_PLANES · REPORT_LANGUAGES · EVAL.CRITERIA_KEYS)
+- [x] `("auto","full")` 중복 정리 — 피로·층간전단이 DETAIL_MODES_AUTO_FULL 하나를 읽는다
+- [x] 나머지 34 도구 · 114 인자에 설명 → 앱 전체 136/136
+- [x] 시험을 앱 전체로 — 도구 누락 금지 · 공유 설명 재사용 · 자유변 주의 전파 · 상한이 상수에서
+- [x] 회귀 736개 통과 · 결정론 불변
+- [ ] dev SIF 교체 후 게이트웨이 described 136 확인

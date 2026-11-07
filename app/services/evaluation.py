@@ -124,6 +124,10 @@ _CRITERIA_DEFS = {
 }
 
 
+# evaluate_laminate·generate_design_report 의 criteria 가 받는 키 — MCP 인자 설명이 이것을 읽는다
+CRITERIA_KEYS = tuple(sorted(_CRITERIA_DEFS))
+
+
 def evaluate_criteria(idx: dict, criteria: dict) -> list[dict]:
     """사용자 기준 대비 pass/fail. 지원 키는 _CRITERIA_DEFS (계획서 §6.3 evaluate_laminate)."""
     out = []

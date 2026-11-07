@@ -21,9 +21,14 @@ NA_MODES = ("clt_weighted", "beam_equivalent")
 # detail 의 허용값 — 도구마다 다르다. 응력 복원은 summary 까지 받고 피로는 받지 않는다.
 # MCP 인자 설명이 이 상수를 읽는다(포털 B37 요청: 허용값을 설명에 손으로 옮기지 않는다).
 DETAIL_MODES = ("auto", "full", "summary")
-FATIGUE_DETAIL_MODES = ("auto", "full")
+DETAIL_MODES_AUTO_FULL = ("auto", "full")     # 피로·층간전단 — summary 를 받지 않는다
 BEND_AXES = ("x", "y")
 WIDTH_MODES = ("free", "constrained")
+EDGE_CONDITIONS = ("movable", "immovable")    # von Karman 대처짐의 면내 경계
+MICRO_MODELS = ("halpin_tsai", "chamis")      # 섬유+수지 → lamina 환산 모델
+MOISTURE_MODES = ("absorption", "desorption")
+JOINT_TYPES = ("double_lap", "single_lap")
+ENVELOPE_PLANES = {"Nx-Ny": (0, 1, "N"), "Nx-Nxy": (0, 2, "N"), "Mx-My": (0, 1, "M")}
 
 _AXIS_DEF = {
     "clt_weighted": "Q̄11(x)/Q̄22(y) 가중 도심 — B11/A11, B22/A22와 동치. 방향 분리 근사(커플링 미반영)",
@@ -420,6 +425,9 @@ _REPORT_LABELS = {
            "warn": "Warnings", "assume": "Assumptions", "ply": "ply", "angle": "angle",
            "thick": "thickness", "mat": "material"},
 }
+
+
+REPORT_LANGUAGES = tuple(sorted(_REPORT_LABELS))      # generate_design_report 의 language
 
 
 def run_report(payload, criteria: dict | None = None, language: str = "ko",
@@ -1590,7 +1598,7 @@ def run_interlaminar(payload, shear=None, detail: str = "auto",
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
 
-    if detail not in ("auto", "full"):
+    if detail not in DETAIL_MODES_AUTO_FULL:
         return ENV.build(data=None, errors=[item("E100", field="detail",
                                                  detail="detail은 auto|full 중 하나여야 합니다")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
@@ -1709,7 +1717,7 @@ def run_fatigue(payload, loads_max, loads_min=None, detail: str = "auto", delta_
         return ENV.build(data=None, errors=errors, warnings=warnings, payload=payload,
                          unit_system=payload.get("unit_system") if isinstance(payload, dict) else None,
                          include_debug=include_debug, t0=t0)
-    if detail not in FATIGUE_DETAIL_MODES:
+    if detail not in DETAIL_MODES_AUTO_FULL:
         return ENV.build(data=None, errors=[item("E100", field="detail",
                                                  detail="detail은 auto|full 중 하나여야 합니다")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
@@ -2119,7 +2127,7 @@ def run_large_deflection(payload, panel, pressure, edge_condition: str = "movabl
     elif not (isinstance(pressure, (int, float)) and not isinstance(pressure, bool)
               and math.isfinite(pressure)):
         err = item("E100", field="pressure", detail="pressure는 유한한 숫자여야 합니다 (압력 단위 = 탄성계수 단위)")
-    elif edge_condition not in ("movable", "immovable"):
+    elif edge_condition not in EDGE_CONDITIONS:
         err = item("E100", field="edge_condition",
                    detail="edge_condition은 'movable'(면내 이동 자유) 또는 'immovable'(면내 구속) 이어야 합니다")
     if err is not None:
@@ -2813,7 +2821,7 @@ def run_micromechanics(fiber, matrix, fiber_volume_fraction, model: str = "halpi
     elif not (_num_ok(fiber_volume_fraction) and 0.0 < fiber_volume_fraction <= 1.0):
         err = item("E100", field="fiber_volume_fraction",
                    detail="fiber_volume_fraction은 (0, 1] 범위여야 합니다")
-    elif model not in ("halpin_tsai", "chamis"):
+    elif model not in MICRO_MODELS:
         err = item("E100", field="model",
                    detail="model은 'halpin_tsai' 또는 'chamis' 여야 합니다")
     elif any(x is not None and not _num_ok(x) for x in (xi_E2, xi_G12)):
@@ -2889,7 +2897,7 @@ def run_moisture_uptake(payload, diffusion, time_s=None, mode: str = "absorption
         err = item("E100", field="diffusion",
                    detail="diffusion은 {\"D\": 확산계수(길이²/s), \"M_inf\": 포화 수분율[%M]} "
                           "또는 {\"D0\", \"Ed\", \"temperature_K\", \"M_inf\"} 여야 합니다")
-    elif mode not in ("absorption", "desorption"):
+    elif mode not in MOISTURE_MODES:
         err = item("E100", field="mode",
                    detail="mode는 'absorption'(흡습) 또는 'desorption'(베이크/탈습) 이어야 합니다")
     if err is None:
@@ -3423,7 +3431,7 @@ def run_failure_envelope(payload, plane: str = "Nx-Ny", magnitude=None,
         return ENV.build(data=None, errors=errors, warnings=warnings, payload=payload,
                          unit_system=payload.get("unit_system") if isinstance(payload, dict) else None,
                          include_debug=include_debug, t0=t0)
-    planes = {"Nx-Ny": (0, 1, "N"), "Nx-Nxy": (0, 2, "N"), "Mx-My": (0, 1, "M")}
+    planes = ENVELOPE_PLANES
     if plane not in planes:
         return ENV.build(data=None, errors=[item("E100", field="plane",
                                                  detail=f"plane은 {list(planes)} 중 하나여야 합니다")],
@@ -4167,7 +4175,7 @@ def run_lap_joint(payload, adhesive, overlap, load, laminate_2=None,
         warnings.extend(w2)
 
     err = None
-    if joint_type not in ("double_lap", "single_lap"):
+    if joint_type not in JOINT_TYPES:
         err = item("E100", field="joint_type",
                    detail="joint_type은 'double_lap'(편심 없음, Volkersen 유효) 또는 "
                           "'single_lap'(편심 있음 — peel 이 지배할 수 있어 비보수) 이어야 합니다")

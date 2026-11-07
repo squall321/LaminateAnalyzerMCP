@@ -1,271 +1,1495 @@
 {
- "analyze_laminate": {
-  "order": [
-   "laminate",
-   "include",
-   "neutral_axis_mode",
-   "include_abd_6x6",
-   "include_debug"
-  ],
-  "required": [
-   "laminate"
-  ],
-  "args": {
-   "laminate": {
-    "type": "object",
-    "anyOf": null,
-    "default": "<<none>>",
-    "has_description": false
-   },
-   "include": {
-    "type": null,
-    "anyOf": [
-     {
-      "items": {
+ "_meta": {
+  "captured_from": "113405d",
+  "note": "설명을 달기 전 서명에서 뜬 인자 계약. 담는 것은 형·기본값·필수·순서뿐이고 description 은 담지 않는다(설명은 늘어나도 계약은 그대로여야 한다). 서명을 일부러 바꿀 때만 다시 뜬다 — 그때는 커밋에서 이유가 보여야 한다.",
+  "tool_count": 38,
+  "arg_count": 136
+ },
+ "tools": {
+  "analyze_laminate": {
+   "order": [
+    "laminate",
+    "include",
+    "neutral_axis_mode",
+    "include_abd_6x6",
+    "include_debug"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "include": {
+     "type": null,
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "neutral_axis_mode": {
+     "type": "string",
+     "anyOf": null,
+     "default": "clt_weighted"
+    },
+    "include_abd_6x6": {
+     "type": "boolean",
+     "anyOf": null,
+     "default": false
+    },
+    "include_debug": {
+     "type": "boolean",
+     "anyOf": null,
+     "default": false
+    }
+   }
+  },
+  "assess_bonded_lap_joint": {
+   "order": [
+    "laminate",
+    "adhesive",
+    "overlap",
+    "load",
+    "laminate_2",
+    "joint_type"
+   ],
+   "required": [
+    "adhesive",
+    "laminate",
+    "load",
+    "overlap"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "adhesive": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "overlap": {
+     "type": "number",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "load": {
+     "type": "number",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "laminate_2": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "joint_type": {
+     "type": "string",
+     "anyOf": null,
+     "default": "double_lap"
+    }
+   }
+  },
+  "assess_crack_shielding": {
+   "order": [
+    "laminate",
+    "target_ply",
+    "fracture"
+   ],
+   "required": [
+    "laminate",
+    "target_ply"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "target_ply": {
+     "type": "integer",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "fracture": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "assess_free_edge_delamination": {
+   "order": [
+    "laminate",
+    "loads",
+    "fracture"
+   ],
+   "required": [
+    "laminate",
+    "loads"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "loads": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "fracture": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "assess_notched_strength": {
+   "order": [
+    "laminate",
+    "hole_diameter",
+    "unnotched_strength",
+    "d0",
+    "a0"
+   ],
+   "required": [
+    "hole_diameter",
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "hole_diameter": {
+     "type": "number",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "unnotched_strength": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "d0": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "a0": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "assess_partial_composite_bending": {
+   "order": [
+    "laminate",
+    "span",
+    "core_ply"
+   ],
+   "required": [
+    "laminate",
+    "span"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "span": {
+     "type": "number",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "core_ply": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "assess_sandwich_local_failure": {
+   "order": [
+    "laminate",
+    "core",
+    "applied",
+    "shear",
+    "core_ply"
+   ],
+   "required": [
+    "core",
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "core": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "applied": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "shear": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "core_ply": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "batch_evaluate_laminates": {
+   "order": [
+    "laminates",
+    "criteria"
+   ],
+   "required": [
+    "laminates"
+   ],
+   "args": {
+    "laminates": {
+     "type": "array",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "criteria": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "check_design_rules": {
+   "order": [
+    "laminate",
+    "contiguity_limit"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "contiguity_limit": {
+     "type": "integer",
+     "anyOf": null,
+     "default": 4
+    }
+   }
+  },
+  "compute_abd_matrix": {
+   "order": [
+    "laminate",
+    "include_abd_6x6"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "include_abd_6x6": {
+     "type": "boolean",
+     "anyOf": null,
+     "default": false
+    }
+   }
+  },
+  "compute_bistable_shapes": {
+   "order": [
+    "laminate",
+    "panel",
+    "delta_T",
+    "delta_C"
+   ],
+   "required": [
+    "laminate",
+    "panel"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "panel": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "delta_T": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "delta_C": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "compute_buckling": {
+   "order": [
+    "laminate",
+    "panel",
+    "load_ratio",
+    "applied_Nx",
+    "boundary"
+   ],
+   "required": [
+    "laminate",
+    "panel"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "panel": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "load_ratio": {
+     "type": "number",
+     "anyOf": null,
+     "default": 0.0
+    },
+    "applied_Nx": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "boundary": {
+     "type": "string",
+     "anyOf": null,
+     "default": "simply_supported"
+    }
+   }
+  },
+  "compute_failure_envelope": {
+   "order": [
+    "laminate",
+    "plane",
+    "magnitude",
+    "delta_T"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "plane": {
+     "type": "string",
+     "anyOf": null,
+     "default": "Nx-Ny"
+    },
+    "magnitude": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "delta_T": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "compute_interlaminar_stresses": {
+   "order": [
+    "laminate",
+    "shear",
+    "detail"
+   ],
+   "required": [
+    "laminate",
+    "shear"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "shear": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "detail": {
+     "type": "string",
+     "anyOf": null,
+     "default": "auto"
+    }
+   }
+  },
+  "compute_large_deflection": {
+   "order": [
+    "laminate",
+    "panel",
+    "pressure",
+    "edge_condition"
+   ],
+   "required": [
+    "laminate",
+    "panel",
+    "pressure"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "panel": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "pressure": {
+     "type": "number",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "edge_condition": {
+     "type": "string",
+     "anyOf": null,
+     "default": "movable"
+    }
+   }
+  },
+  "compute_moisture_uptake": {
+   "order": [
+    "laminate",
+    "diffusion",
+    "time_s",
+    "mode"
+   ],
+   "required": [
+    "diffusion",
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "diffusion": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "time_s": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "mode": {
+     "type": "string",
+     "anyOf": null,
+     "default": "absorption"
+    }
+   }
+  },
+  "compute_natural_frequencies": {
+   "order": [
+    "laminate",
+    "panel",
+    "n_modes",
+    "boundary"
+   ],
+   "required": [
+    "laminate",
+    "panel"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "panel": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "n_modes": {
+     "type": "integer",
+     "anyOf": null,
+     "default": 5
+    },
+    "boundary": {
+     "type": "string",
+     "anyOf": null,
+     "default": "simply_supported"
+    }
+   }
+  },
+  "compute_neutral_axis": {
+   "order": [
+    "laminate",
+    "mode"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "mode": {
+     "type": "string",
+     "anyOf": null,
+     "default": "clt_weighted"
+    }
+   }
+  },
+  "compute_postbuckling": {
+   "order": [
+    "laminate",
+    "panel",
+    "applied_Nx",
+    "load_ratio"
+   ],
+   "required": [
+    "applied_Nx",
+    "laminate",
+    "panel"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "panel": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "applied_Nx": {
+     "type": "number",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "load_ratio": {
+     "type": "number",
+     "anyOf": null,
+     "default": 0.0
+    }
+   }
+  },
+  "compute_thermal_response": {
+   "order": [
+    "laminate",
+    "delta_T",
+    "panel",
+    "delta_C"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "delta_T": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "panel": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "delta_C": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "derive_lamina_from_constituents": {
+   "order": [
+    "fiber",
+    "matrix",
+    "fiber_volume_fraction",
+    "model",
+    "xi_E2",
+    "xi_G12"
+   ],
+   "required": [
+    "fiber",
+    "fiber_volume_fraction",
+    "matrix"
+   ],
+   "args": {
+    "fiber": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "matrix": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "fiber_volume_fraction": {
+     "type": "number",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "model": {
+     "type": "string",
+     "anyOf": null,
+     "default": "halpin_tsai"
+    },
+    "xi_E2": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "xi_G12": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "estimate_fatigue_life": {
+   "order": [
+    "laminate",
+    "loads_max",
+    "loads_min",
+    "detail",
+    "delta_T"
+   ],
+   "required": [
+    "laminate",
+    "loads_max"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "loads_max": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "loads_min": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "detail": {
+     "type": "string",
+     "anyOf": null,
+     "default": "auto"
+    },
+    "delta_T": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "estimate_spectrum_life": {
+   "order": [
+    "laminate",
+    "blocks",
+    "delta_T"
+   ],
+   "required": [
+    "blocks",
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "blocks": {
+     "type": "array",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "delta_T": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "evaluate_laminate": {
+   "order": [
+    "laminate",
+    "criteria"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "criteria": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "generate_design_report": {
+   "order": [
+    "laminate",
+    "criteria",
+    "language"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "criteria": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "language": {
+     "type": "string",
+     "anyOf": null,
+     "default": "ko"
+    }
+   }
+  },
+  "get_reference_cases": {
+   "order": [
+    "case_id"
+   ],
+   "required": [],
+   "args": {
+    "case_id": {
+     "type": null,
+     "anyOf": [
+      {
        "type": "string"
       },
-      "type": "array"
-     },
-     {
-      "type": "null"
-     }
-    ],
-    "default": null,
-    "has_description": false
-   },
-   "neutral_axis_mode": {
-    "type": "string",
-    "anyOf": null,
-    "default": "clt_weighted",
-    "has_description": false
-   },
-   "include_abd_6x6": {
-    "type": "boolean",
-    "anyOf": null,
-    "default": false,
-    "has_description": false
-   },
-   "include_debug": {
-    "type": "boolean",
-    "anyOf": null,
-    "default": false,
-    "has_description": false
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
    }
-  }
- },
- "recover_ply_stresses": {
-  "order": [
-   "laminate",
-   "loads",
-   "delta_T",
-   "detail",
-   "panel"
-  ],
-  "required": [
-   "laminate"
-  ],
-  "args": {
-   "laminate": {
-    "type": "object",
-    "anyOf": null,
-    "default": "<<none>>",
-    "has_description": false
-   },
-   "loads": {
-    "type": null,
-    "anyOf": [
-     {
-      "additionalProperties": true,
-      "type": "object"
-     },
-     {
-      "type": "null"
-     }
-    ],
-    "default": null,
-    "has_description": false
-   },
-   "delta_T": {
-    "type": null,
-    "anyOf": [
-     {
-      "type": "number"
-     },
-     {
-      "type": "null"
-     }
-    ],
-    "default": null,
-    "has_description": false
-   },
-   "detail": {
-    "type": "string",
-    "anyOf": null,
-    "default": "auto",
-    "has_description": false
-   },
-   "panel": {
-    "type": null,
-    "anyOf": [
-     {
-      "additionalProperties": true,
-      "type": "object"
-     },
-     {
-      "type": "null"
-     }
-    ],
-    "default": null,
-    "has_description": false
+  },
+  "get_server_info": {
+   "order": [],
+   "required": [],
+   "args": {}
+  },
+  "homogenize_layer": {
+   "order": [
+    "components"
+   ],
+   "required": [
+    "components"
+   ],
+   "args": {
+    "components": {
+     "type": "array",
+     "anyOf": null,
+     "default": "<<none>>"
+    }
    }
-  }
- },
- "estimate_fatigue_life": {
-  "order": [
-   "laminate",
-   "loads_max",
-   "loads_min",
-   "detail",
-   "delta_T"
-  ],
-  "required": [
-   "laminate",
-   "loads_max"
-  ],
-  "args": {
-   "laminate": {
-    "type": "object",
-    "anyOf": null,
-    "default": "<<none>>",
-    "has_description": false
-   },
-   "loads_max": {
-    "type": "object",
-    "anyOf": null,
-    "default": "<<none>>",
-    "has_description": false
-   },
-   "loads_min": {
-    "type": null,
-    "anyOf": [
-     {
-      "additionalProperties": true,
-      "type": "object"
-     },
-     {
-      "type": "null"
-     }
-    ],
-    "default": null,
-    "has_description": false
-   },
-   "detail": {
-    "type": "string",
-    "anyOf": null,
-    "default": "auto",
-    "has_description": false
-   },
-   "delta_T": {
-    "type": null,
-    "anyOf": [
-     {
-      "type": "number"
-     },
-     {
-      "type": "null"
-     }
-    ],
-    "default": null,
-    "has_description": false
+  },
+  "homogenize_patterned_layer": {
+   "order": [
+    "components"
+   ],
+   "required": [
+    "components"
+   ],
+   "args": {
+    "components": {
+     "type": "array",
+     "anyOf": null,
+     "default": "<<none>>"
+    }
    }
-  }
- },
- "solve_prescribed_curvature": {
-  "order": [
-   "laminate",
-   "kappa",
-   "bend_radius",
-   "bend_axis",
-   "width",
-   "epsilon0",
-   "loads"
-  ],
-  "required": [
-   "laminate"
-  ],
-  "args": {
-   "laminate": {
-    "type": "object",
-    "anyOf": null,
-    "default": "<<none>>",
-    "has_description": false
-   },
-   "kappa": {
-    "type": null,
-    "anyOf": [
-     {
-      "items": {},
-      "type": "array"
-     },
-     {
-      "type": "null"
-     }
-    ],
-    "default": null,
-    "has_description": false
-   },
-   "bend_radius": {
-    "type": null,
-    "anyOf": [
-     {
-      "type": "number"
-     },
-     {
-      "type": "null"
-     }
-    ],
-    "default": null,
-    "has_description": false
-   },
-   "bend_axis": {
-    "type": "string",
-    "anyOf": null,
-    "default": "x",
-    "has_description": false
-   },
-   "width": {
-    "type": "string",
-    "anyOf": null,
-    "default": "free",
-    "has_description": false
-   },
-   "epsilon0": {
-    "type": null,
-    "anyOf": [
-     {
-      "items": {},
-      "type": "array"
-     },
-     {
-      "type": "null"
-     }
-    ],
-    "default": null,
-    "has_description": false
-   },
-   "loads": {
-    "type": null,
-    "anyOf": [
-     {
-      "additionalProperties": true,
-      "type": "object"
-     },
-     {
-      "type": "null"
-     }
-    ],
-    "default": null,
-    "has_description": false
+  },
+  "recover_ply_stresses": {
+   "order": [
+    "laminate",
+    "loads",
+    "delta_T",
+    "detail",
+    "panel"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "loads": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "delta_T": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "detail": {
+     "type": "string",
+     "anyOf": null,
+     "default": "auto"
+    },
+    "panel": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "run_progressive_failure": {
+   "order": [
+    "laminate",
+    "loads",
+    "discount",
+    "delta_T"
+   ],
+   "required": [
+    "laminate",
+    "loads"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "loads": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "discount": {
+     "type": "number",
+     "anyOf": null,
+     "default": 0.1
+    },
+    "delta_T": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "run_sensitivity_analysis": {
+   "order": [
+    "laminate",
+    "angle_delta_deg",
+    "thickness_rel",
+    "modulus_rel"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "angle_delta_deg": {
+     "type": "number",
+     "anyOf": null,
+     "default": 1.0
+    },
+    "thickness_rel": {
+     "type": "number",
+     "anyOf": null,
+     "default": 0.01
+    },
+    "modulus_rel": {
+     "type": "number",
+     "anyOf": null,
+     "default": 0.01
+    }
+   }
+  },
+  "solve_load_response": {
+   "order": [
+    "laminate",
+    "loads",
+    "scan_principal_direction"
+   ],
+   "required": [
+    "laminate",
+    "loads"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "loads": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "scan_principal_direction": {
+     "type": "boolean",
+     "anyOf": null,
+     "default": true
+    }
+   }
+  },
+  "solve_nonlinear_shear_response": {
+   "order": [
+    "laminate",
+    "loads"
+   ],
+   "required": [
+    "laminate",
+    "loads"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "loads": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    }
+   }
+  },
+  "solve_prescribed_curvature": {
+   "order": [
+    "laminate",
+    "kappa",
+    "bend_radius",
+    "bend_axis",
+    "width",
+    "epsilon0",
+    "loads"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "kappa": {
+     "type": null,
+     "anyOf": [
+      {
+       "items": {},
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "bend_radius": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "bend_axis": {
+     "type": "string",
+     "anyOf": null,
+     "default": "x"
+    },
+    "width": {
+     "type": "string",
+     "anyOf": null,
+     "default": "free"
+    },
+    "epsilon0": {
+     "type": null,
+     "anyOf": [
+      {
+       "items": {},
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "loads": {
+     "type": null,
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "solve_required_thickness_scale": {
+   "order": [
+    "laminate",
+    "panel",
+    "applied_Nx",
+    "target_margin",
+    "load_ratio",
+    "boundary"
+   ],
+   "required": [
+    "applied_Nx",
+    "laminate",
+    "panel"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "panel": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "applied_Nx": {
+     "type": "number",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "target_margin": {
+     "type": "number",
+     "anyOf": null,
+     "default": 1.0
+    },
+    "load_ratio": {
+     "type": "number",
+     "anyOf": null,
+     "default": 0.0
+    },
+    "boundary": {
+     "type": "string",
+     "anyOf": null,
+     "default": "simply_supported"
+    }
+   }
+  },
+  "solve_stress_relaxation": {
+   "order": [
+    "laminate",
+    "times_s",
+    "bend_radius",
+    "kappa",
+    "bend_axis",
+    "width",
+    "epsilon0",
+    "span"
+   ],
+   "required": [
+    "laminate",
+    "times_s"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "times_s": {
+     "type": "array",
+     "anyOf": null,
+     "default": "<<none>>"
+    },
+    "bend_radius": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "kappa": {
+     "type": null,
+     "anyOf": [
+      {
+       "items": {},
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "bend_axis": {
+     "type": "string",
+     "anyOf": null,
+     "default": "x"
+    },
+    "width": {
+     "type": "string",
+     "anyOf": null,
+     "default": "free"
+    },
+    "epsilon0": {
+     "type": null,
+     "anyOf": [
+      {
+       "items": {},
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "span": {
+     "type": null,
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   }
+  },
+  "validate_laminate_input": {
+   "order": [
+    "laminate"
+   ],
+   "required": [
+    "laminate"
+   ],
+   "args": {
+    "laminate": {
+     "type": "object",
+     "anyOf": null,
+     "default": "<<none>>"
+    }
    }
   }
  }

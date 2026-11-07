@@ -5938,7 +5938,10 @@ def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=N
                                 f"{ratio:.3g} 인 이 판에서 뒤집으면 N_cr 이 달라진다 — 실측으로 "
                                 f"세장 판은 최대 4.0배다(정사각에 가까우면 3% 안). 하중 방향을 "
                                 f"알면 load_axis=\"L1\"|\"L2\" 로 줄 것. 순응층 게이트는 "
-                                f"min(a,b) 라 영향이 없다"))
+                                f"min(a,b) 라 영향이 없다"
+                                + (f". L1 변의 월드 방향은 {pr['L1_axis']} 다 — 하중 방향과 "
+                                   f"맞춰 보고 고를 것"
+                                   if pr.get("L1_axis") else "")))
     fill = pr.get("fill")
     if isinstance(fill, (int, float)) and fill < GI.FILL_WARN:
         warn.append(item("W130", field="panel",

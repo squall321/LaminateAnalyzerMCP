@@ -750,3 +750,116 @@ def test_agreeing_material_keys_stay_quiet():
         materials={"AL6061": AL}, load_axis="L1")
     assert env["data"]["ready"] is True
     assert not any("다른 값으로" in n for n in env["data"]["geometry_notes"])
+
+
+# ── StepForge 판 치수 착지 (D-679, main d2f3c30 · 포트 9526) ──────────────────
+# **값을 지어내지 않았다.** 아래 LIVE_* 는 2026-11-07 에 StepForge 가 라이브에서 불러
+# 보고 알려 준 실제 값이다(300 × 16.1 판 셋, 시험 과제). 비정사각 네 갈래를 이 값과
+# 그 변형으로 끝까지 돌린다.
+LIVE_PANEL = {"L1": 300.0, "L2": 16.1, "equivalent_square": 69.498}
+LIVE_OUTLINE = {"area": 4830.0, "c1": 150.0, "c2": 8.05,
+                "L1": 300.0, "L2": 16.1, "L1_axis": [1.0, 0.0, 0.0], "fill": 1.0}
+LIVE_MAT = {"AL6061": {"type": "isotropic", "E": 68900.0, "nu": 0.33}}
+
+
+_KEEP = object()        # panel=None 은 "판 치수를 못 쟀다" 라는 **값**이다 — 기본값과 구분한다
+
+
+def _live_block(panel=_KEEP, outline=_KEEP, layers=2):
+    return {"is_stack": True,
+            "outline": dict(LIVE_OUTLINE if outline is _KEEP else outline),
+            "for_laminate_analysis": {
+                "unit_system": "SI_mm",
+                "panel": LIVE_PANEL if panel is _KEEP else panel,
+                "laminae": [{"thickness": 0.5, "material_name": "AL6061"}] * layers}}
+
+
+def test_live_slender_panel_keeps_the_aspect_ratio():
+    """세장 판(300 × 16.1) — 등가 정사각으로 읽으면 면적이 18.6배 틀린다."""
+    env = srv.build_laminate_from_geometry(_live_block(), materials=LIVE_MAT,
+                                           angles=[0.0, 0.0], load_axis="L1")
+    pr = env["data"]["panel_resolution"]
+    assert pr["source"] == "stepforge_L1_L2"
+    assert pr["panel"] == {"Lx": 300.0, "Ly": 16.1}
+    assert pr["panel"]["Lx"] * pr["panel"]["Ly"] == pytest.approx(LIVE_OUTLINE["area"])
+    # 등가 정사각으로 읽었다면 69.498² = 4830 이라 면적은 같지만 종횡비를 잃는다
+    assert pr["aspect_ratio_known"] is True
+
+
+@pytest.mark.parametrize("panel,source", [
+    (None, "absent"),                                        # 꼴 ① 판 치수를 못 쟀다
+    ({"equivalent_square": 69.498}, "equivalent_square"),    # 꼴 ② 직사각을 못 세웠다
+    (LIVE_PANEL, "stepforge_L1_L2"),                         # 꼴 ③ 보통
+])
+def test_three_declared_panel_shapes(panel, source):
+    """StepForge 가 선언한 세 꼴을 모두 갈라 읽는다 (2026-11-07 계약)."""
+    env = srv.build_laminate_from_geometry(_live_block(panel=panel), materials=LIVE_MAT,
+                                           angles=[0.0, 0.0], load_axis="L1")
+    assert env["data"]["panel_resolution"]["source"] == source
+
+
+def test_live_chain_runs_to_shear_buckling():
+    """만든 laminate 가 §22 전단 좌굴까지 실제로 통한다."""
+    d = srv.build_laminate_from_geometry(_live_block(), materials=LIVE_MAT,
+                                         angles=[0.0, 0.0], load_axis="L1")["data"]
+    assert d["ready"] is True
+    axial = srv.compute_buckling(d["laminate"], d["panel"])
+    assert axial["data"]["N_cr"] > 0
+    shear = srv.compute_buckling(d["laminate"], d["panel"], loads={"Nxy": 1.0})
+    conv = shear["data"]["convergence"]
+    # 종횡비 18.6 이면 항수 규칙이 ceil(1.4 × 18.6) = 27 을 준다
+    assert conv["terms"][0] == 27
+    assert conv["converged"] is True and conv["truncated"] is False
+
+
+@pytest.mark.parametrize("fill,warns", [(1.0, False), (0.95, False), (0.8, True), (0.5, True)])
+def test_l_shaped_outline_fill_gate(fill, warns):
+    """L 자·구멍 외곽은 fill < 1 이다 — 직사각 이상화가 약해지는 지점을 가린다."""
+    outline = {**LIVE_OUTLINE, "fill": fill, "area": 4830.0 * fill}
+    env = srv.build_laminate_from_geometry(_live_block(outline=outline), materials=LIVE_MAT,
+                                           angles=[0.0, 0.0], load_axis="L1")
+    hit = any("채움비" in w["message"] for w in env["warnings"])
+    assert hit is warns
+
+
+def test_pose_invariance_through_the_whole_chain():
+    """30° 회전판 — 자세가 바뀌어도 **계산 결과는 같다**.
+
+    L1 ≥ L2 가 자세 불변이고 load_axis 는 그 기하 틀에서 받으므로, 내 쪽은 월드 방향을
+    값으로 쓰지 않는다. payload_hash 는 입력이 달라지니 달라지는 것이 맞다.
+    """
+    import math as _m
+
+    def run(deg):
+        rad = _m.radians(deg)
+        outline = {**LIVE_OUTLINE,
+                   "L1_axis": [_m.cos(rad), _m.sin(rad), 0.0]}
+        env = srv.build_laminate_from_geometry(_live_block(outline=outline), materials=LIVE_MAT,
+                                               angles=[0.0, 0.0], load_axis="L1")
+        lam_panel = (env["data"]["laminate"], env["data"]["panel"])
+        shear = srv.compute_buckling(*lam_panel, loads={"Nxy": 1.0})
+        return env, shear["data"]["critical"]["multiplier"]
+
+    base, lam0 = run(0.0)
+    base_panel = dict(base["data"]["panel_resolution"])
+    for deg in (30.0, 47.3, 90.0):
+        env, lam = run(deg)
+        pr = dict(env["data"]["panel_resolution"])
+        assert pr.pop("L1_axis") != base_panel["L1_axis"]       # 자세는 달라졌다
+        assert pr == {k: v for k, v in base_panel.items() if k != "L1_axis"}
+        assert lam == pytest.approx(lam0, rel=1e-15)            # 결과는 같다
+        assert env["metadata"]["payload_hash"] != base["metadata"]["payload_hash"]
+
+
+def test_l1_axis_is_surfaced_for_choosing_the_load_axis():
+    """StepForge 가 "하중축은 L1_axis 를 보고 정하라" 고 했으므로 응답에 올린다.
+
+    값으로 쓰지는 않는다 — 올려 두면 load_axis 경고가 스스로 완결된다.
+    """
+    env = srv.build_laminate_from_geometry(_live_block(), materials=LIVE_MAT, angles=[0.0, 0.0])
+    pr = env["data"]["panel_resolution"]
+    assert pr["L1_axis"] == [1.0, 0.0, 0.0]
+    msgs = " ".join(w["message"] for w in env["warnings"])
+    assert "L1 변의 월드 방향" in msgs
+    # 0 성분이 섞인 벡터를 치수 판정(_num, 양수만)으로 거르면 안 된다
+    assert GI._num(0.0) is False

@@ -29,6 +29,8 @@ MaterialTwin 에서 가져와 넣는다. 이 서버 전체가 그 모양이다(�
 """
 from __future__ import annotations
 
+import math
+
 # ── StepForge 응답에서 **읽는 칸의 계약** (2026-11-07 합의) ───────────────────
 # StepForge 가 이 목록을 그쪽 `core/chatfold.py` 의 `CONSUMERS` 표에 `stackup_profile`
 # 줄로 적었다 — 그쪽 갈래가 이 칸을 말없이 빼면 그쪽 회귀가 깨진다.
@@ -42,7 +44,8 @@ STEPFORGE_FIELDS_READ: dict[str, tuple[str, ...]] = {
     "for_laminate_analysis": ("unit_system", "laminae", "panel"),
     "for_laminate_analysis.laminae[]": ("thickness", "material_name"),
     "for_laminate_analysis.panel": ("L1", "L2", "equivalent_square", "Lx", "Ly"),
-    "outline": ("fill",),
+    # L1_axis 는 값으로 쓰지 않고 응답에 올린다 — 그쪽이 "하중축은 이걸 보고 정하라" 고 했다
+    "outline": ("fill", "L1_axis"),
     "thickness_check": ("sum_layers", "bbox_along_axis", "agree"),
     "gaps[]": ("gap",),
 }
@@ -104,25 +107,37 @@ def normalize_panel(block: dict, override: dict | None,
                     load_axis: str | None = None, outline: dict | None = None) -> dict:
     """panel 을 {Lx, Ly} 로 정규화한다. 무엇으로 정했는지와 무엇을 잃었는지 함께 낸다."""
     fill = None
-    if isinstance(outline, dict) and isinstance(outline.get("fill"), (int, float)):
-        fill = float(outline["fill"])
+    axis_vec = None
+    if isinstance(outline, dict):
+        if isinstance(outline.get("fill"), (int, float)):
+            fill = float(outline["fill"])
+        # **계산에는 쓰지 않는다.** StepForge 가 "하중축은 L1_axis 를 보고 정하라" 고 했으므로
+        # (2026-11-07) 그 벡터를 응답에 올려 경고가 스스로 완결되게 한다 — 에이전트가
+        # StepForge 응답을 따로 들고 있지 않아도 어느 월드 방향인지 알 수 있다.
+        vec = outline.get("L1_axis")
+        # `_num` 은 **치수**용이라 0 을 거른다 — 방향 벡터는 [1, 0, 0] 처럼 0 성분이 정상이다.
+        if (isinstance(vec, (list, tuple)) and len(vec) == 3
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                        and math.isfinite(v) for v in vec)):
+            axis_vec = [float(v) for v in vec]
     if isinstance(override, dict) and len(override) == 2:
         keys = set(override)
         if keys == {"Lx", "Ly"}:
             return {"panel": {"Lx": float(override["Lx"]), "Ly": float(override["Ly"])},
                     "source": "explicit", "aspect_ratio_known": True,
-                    "load_axis": "explicit", "fill": fill}
+                    "load_axis": "explicit", "fill": fill, "L1_axis": axis_vec}
         if keys == {"L1", "L2"}:
             p = _pair(float(override["L1"]), float(override["L2"]), load_axis)
             return {**p, "source": "explicit_L1_L2", "aspect_ratio_known": True,
-                    "fill": fill}
+                    "fill": fill, "L1_axis": axis_vec}
     raw = block.get("panel")
     if not isinstance(raw, dict):
         return {"panel": None, "source": "absent", "aspect_ratio_known": False,
                 "reason": "StepForge 가 panel 을 내지 않았다(외곽을 못 쟀거나 적층이 아니다)"}
     if {"L1", "L2"} <= set(raw):
         p = _pair(float(raw["L1"]), float(raw["L2"]), load_axis)
-        return {**p, "source": "stepforge_L1_L2", "aspect_ratio_known": True, "fill": fill}
+        return {**p, "source": "stepforge_L1_L2", "aspect_ratio_known": True,
+                "fill": fill, "L1_axis": axis_vec}
     # **전환 구간을 가른다.** StepForge 가 `panel.L1` 의 뜻을 바꾸면서(등가 정사각 한 변 →
     # 넓이 최소 직사각의 긴 변) 옛 값을 `equivalent_square` 로 따로 남긴다. 그래서
     # `equivalent_square` 가 있으면 **새 판**이고 `L1` 은 긴 변이다 — 그것을 √area 로 읽으면
@@ -131,7 +146,7 @@ def normalize_panel(block: dict, override: dict | None,
         side = float(raw["equivalent_square"])
         return {"panel": {"Lx": side, "Ly": side}, "source": "equivalent_square",
                 "aspect_ratio_known": False, "equivalent_side": side,
-                "load_axis": "irrelevant_square", "fill": fill,
+                "load_axis": "irrelevant_square", "fill": fill, "L1_axis": axis_vec,
                 "long_side_seen": (float(raw["L1"]) if _num(raw.get("L1")) else None),
                 "note": ("StepForge 가 넓이는 쟀지만 넓이 최소 직사각형을 못 재서 등가 "
                          "정사각으로 받았다(까닭은 notes 에 있다)"
@@ -141,15 +156,16 @@ def normalize_panel(block: dict, override: dict | None,
         side = float(raw["L1"])
         return {"panel": {"Lx": side, "Ly": side}, "source": "equivalent_square_legacy",
                 "aspect_ratio_known": False, "equivalent_side": side,
-                "load_axis": "irrelevant_square", "fill": fill,
+                "load_axis": "irrelevant_square", "fill": fill, "L1_axis": axis_vec,
                 "note": ("옛 판 모양이다 — panel.L1 하나만 와서 √면적으로 읽었다. "
                          "StepForge 새 판은 L1·L2 쌍과 equivalent_square 를 함께 낸다")}
     if {"Lx", "Ly"} <= set(raw):
         return {"panel": {"Lx": float(raw["Lx"]), "Ly": float(raw["Ly"])},
                 "source": "stepforge_Lx_Ly", "aspect_ratio_known": True,
-                "load_axis": "as_given", "fill": fill}
+                "load_axis": "as_given", "fill": fill, "L1_axis": axis_vec}
     return {"panel": None, "source": "unrecognized", "aspect_ratio_known": False,
-            "reason": f"panel 키 {sorted(raw)} 를 알지 못한다", "fill": fill}
+            "reason": f"panel 키 {sorted(raw)} 를 알지 못한다", "fill": fill,
+            "L1_axis": axis_vec}
 
 
 def build(stackup: dict, materials: dict | None = None,

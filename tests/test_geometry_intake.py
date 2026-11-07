@@ -172,9 +172,10 @@ def test_explicit_angles_are_used_in_order():
 # ── ③ 종횡비 상실 — '보수적' 이라 말하지 않는다 ─────────────────────────────
 
 def test_l1_only_becomes_equivalent_square_with_warning():
+    """옛 판 모양(L1 하나)이라 legacy 로 갈린다 — 전환 구간 분기 뒤의 이름이다."""
     env = srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL})
     pr = env["data"]["panel_resolution"]
-    assert pr["source"] == "equivalent_square"
+    assert pr["source"] == "equivalent_square_legacy"
     assert pr["aspect_ratio_known"] is False
     assert env["data"]["panel"] == {"Lx": 10.0, "Ly": 10.0}
     msg = next(w["message"] for w in env["warnings"] if "종횡비" in w["message"])
@@ -422,3 +423,64 @@ def test_absent_fill_is_not_invented():
                                            materials={"AL6061": AL}, load_axis="L1")
     assert env["data"]["panel_resolution"]["fill"] is None
     assert not any("채움비" in w["message"] for w in env["warnings"])
+
+
+# ── 전환 구간 — panel.L1 의 뜻이 바뀐다 (StepForge 가 equivalent_square 를 남긴다) ──
+
+def _panel_raw(raw):
+    import copy
+    s = _named()
+    s["for_laminate_analysis"]["panel"] = raw
+    return s
+
+
+def test_legacy_l1_alone_is_read_as_equivalent_square():
+    """옛 판 — panel.L1 하나면 √면적이다."""
+    env = srv.build_laminate_from_geometry(_panel_raw({"L1": 69.5}),
+                                           materials={"AL6061": AL})
+    pr = env["data"]["panel_resolution"]
+    assert pr["source"] == "equivalent_square_legacy"
+    assert env["data"]["panel"] == {"Lx": 69.5, "Ly": 69.5}
+    assert any("옛 판 모양이다" in w["message"] for w in env["warnings"])
+
+
+def test_new_shape_pair_wins_over_equivalent_square():
+    env = srv.build_laminate_from_geometry(
+        _panel_raw({"L1": 70.0, "L2": 69.0, "equivalent_square": 69.5}),
+        materials={"AL6061": AL}, load_axis="L1")
+    pr = env["data"]["panel_resolution"]
+    assert pr["source"] == "stepforge_L1_L2"
+    assert env["data"]["panel"] == {"Lx": 70.0, "Ly": 69.0}
+
+
+def test_new_shape_without_l2_must_not_read_l1_as_root_area():
+    """**전환 구간의 조용한 오독** — L1 은 긴 변이지 √면적이 아니다.
+
+    새 판에서 직사각을 못 재면 {"L1": 긴변, "equivalent_square": √면적} 이 올 수 있다.
+    L1 을 √면적으로 읽으면 세장 판에서 면적을 자릿수로 틀린다(300×300 vs 69.5×69.5).
+    """
+    env = srv.build_laminate_from_geometry(
+        _panel_raw({"L1": 300.0, "equivalent_square": 69.5}),
+        materials={"AL6061": AL})
+    pr = env["data"]["panel_resolution"]
+    assert pr["source"] == "equivalent_square"
+    assert env["data"]["panel"] == {"Lx": 69.5, "Ly": 69.5}     # 300 이 아니다
+    assert pr["long_side_seen"] == 300.0
+    assert any("긴 변 300.0 는 쓰지 않고" in w["message"] for w in env["warnings"])
+
+
+def test_equivalent_square_paths_both_warn_about_aspect_ratio():
+    for raw in ({"L1": 69.5}, {"L1": 300.0, "equivalent_square": 69.5}):
+        env = srv.build_laminate_from_geometry(_panel_raw(raw),
+                                               materials={"AL6061": AL})
+        assert any("종횡비" in w["message"] for w in env["warnings"])
+
+
+def test_misreading_l1_would_have_been_an_order_of_magnitude():
+    """오독이 얼마나 나쁜지 — 면적으로 18배다(이 시험이 수정의 근거다)."""
+    good = srv.build_laminate_from_geometry(
+        _panel_raw({"L1": 300.0, "equivalent_square": 69.5}),
+        materials={"AL6061": AL})["data"]["panel"]
+    area_good = good["Lx"] * good["Ly"]
+    area_bad = 300.0 * 300.0
+    assert area_bad / area_good > 15.0

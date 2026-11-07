@@ -93,11 +93,25 @@ def normalize_panel(block: dict, override: dict | None,
     if {"L1", "L2"} <= set(raw):
         p = _pair(float(raw["L1"]), float(raw["L2"]), load_axis)
         return {**p, "source": "stepforge_L1_L2", "aspect_ratio_known": True, "fill": fill}
-    if "L1" in raw:
-        side = float(raw["L1"])
+    # **전환 구간을 가른다.** StepForge 가 `panel.L1` 의 뜻을 바꾸면서(등가 정사각 한 변 →
+    # 넓이 최소 직사각의 긴 변) 옛 값을 `equivalent_square` 로 따로 남긴다. 그래서
+    # `equivalent_square` 가 있으면 **새 판**이고 `L1` 은 긴 변이다 — 그것을 √area 로 읽으면
+    # 세장 판에서 면적을 자릿수로 틀린다({"L1": 300, "equivalent_square": 69.5} → 300×300).
+    if _num(raw.get("equivalent_square")):
+        side = float(raw["equivalent_square"])
         return {"panel": {"Lx": side, "Ly": side}, "source": "equivalent_square",
                 "aspect_ratio_known": False, "equivalent_side": side,
-                "load_axis": "irrelevant_square", "fill": fill}
+                "load_axis": "irrelevant_square", "fill": fill,
+                "long_side_seen": (float(raw["L1"]) if _num(raw.get("L1")) else None),
+                "note": ("직사각을 재지 못해 등가 정사각으로 받았다 — L1 은 긴 변이지 "
+                         "√면적이 아니므로 쓰지 않았다")}
+    if "L1" in raw:
+        side = float(raw["L1"])
+        return {"panel": {"Lx": side, "Ly": side}, "source": "equivalent_square_legacy",
+                "aspect_ratio_known": False, "equivalent_side": side,
+                "load_axis": "irrelevant_square", "fill": fill,
+                "note": ("옛 판 모양이다 — panel.L1 하나만 와서 √면적으로 읽었다. "
+                         "StepForge 새 판은 L1·L2 쌍과 equivalent_square 를 함께 낸다")}
     if {"Lx", "Ly"} <= set(raw):
         return {"panel": {"Lx": float(raw["Lx"]), "Ly": float(raw["Ly"])},
                 "source": "stepforge_Lx_Ly", "aspect_ratio_known": True,

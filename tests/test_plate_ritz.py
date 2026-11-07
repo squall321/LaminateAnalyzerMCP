@@ -131,6 +131,43 @@ def _energy_by_quadrature(Dm, a, b, m_terms, n_terms, coeff, nx, ny, nxy, nq):
     return 0.5 * area(u), 0.5 * area(g)
 
 
+def _fsdt_energy_quad(Dm, a55, a44, a, b, m_terms, n_terms, coeff, nx, ny, nxy, nq):
+    """w·φx·φy 세 장의 에너지를 **직접 적분**한다 — 행렬과 무관한 경로다."""
+    d11, d12, d16 = Dm[0, 0], Dm[0, 1], Dm[0, 2]
+    d22, d26 = Dm[1, 1], Dm[1, 2]
+    d66 = Dm[2, 2]
+    p = m_terms * n_terms
+    w_c, x_c, y_c = coeff[:p], coeff[p:2 * p], coeff[2 * p:]
+    x = np.linspace(0.0, a, nq)
+    y = np.linspace(0.0, b, nq)
+    X, Y = np.meshgrid(x, y, indexing="ij")
+    fields = [np.zeros_like(X) for _ in range(8)]
+    phx, phy, kx, ky, kxy, wx, wy, _ = fields
+    k = 0
+    for mi in range(1, m_terms + 1):
+        for ni in range(1, n_terms + 1):
+            am, bn = mi * np.pi / a, ni * np.pi / b
+            s1, c1 = np.sin(am * X), np.cos(am * X)
+            s2, c2 = np.sin(bn * Y), np.cos(bn * Y)
+            phx += x_c[k] * c1 * s2
+            phy += y_c[k] * s1 * c2
+            kx += -x_c[k] * am * s1 * s2
+            ky += -y_c[k] * bn * s1 * s2
+            kxy += (x_c[k] * bn + y_c[k] * am) * c1 * c2
+            wx += w_c[k] * am * c1 * s2
+            wy += w_c[k] * bn * s1 * c2
+            k += 1
+    gxz, gyz = wx + phx, wy + phy
+    u_b = (d11 * kx ** 2 + d22 * ky ** 2 + d66 * kxy ** 2 + 2 * d12 * kx * ky
+           + 2 * d16 * kx * kxy + 2 * d26 * ky * kxy)
+    u_s = a55 * gxz ** 2 + a44 * gyz ** 2
+    g = nx * wx ** 2 + ny * wy ** 2 + 2 * nxy * wx * wy
+
+    def area(f):
+        return np.trapezoid(np.trapezoid(f, y, axis=1), x)
+    return 0.5 * area(u_b + u_s), 0.5 * area(g)
+
+
 @pytest.mark.parametrize("Dm", [ISO, ANI])
 @pytest.mark.parametrize("ab", [(1.0, 1.0), (2.3, 0.7)])
 def test_energy_matrices_match_direct_quadrature(Dm, ab):
@@ -233,7 +270,15 @@ def test_tool_reports_both_shear_directions_and_the_weaker_one(iso_case):
     hi = d["critical"]["multiplier"]
     lo = d["reversed_load_set"]["multiplier"]
     assert hi / lo > 2.0                                   # 실측 4.96배
-    assert d["governing_multiplier"]["value"] == pytest.approx(min(hi, lo))
+    # **지배값은 부호 둘에 FSDT 까지 넣은 최소다**(§23) — 부호만 보면 비보수다
+    cands = [hi, lo]
+    fs = d.get("transverse_shear_fsdt")
+    if fs:
+        cands.append(fs["multiplier"])
+        if fs.get("multiplier_shear_reversed") is not None:
+            cands.append(fs["multiplier_shear_reversed"])
+    assert d["governing_multiplier"]["value"] == pytest.approx(min(cands))
+    assert d["governing_multiplier"]["value"] <= min(hi, lo)
     msgs = " ".join(w.get("message", "") for w in env["warnings"])
     assert "방향에 따라" in msgs and "비보수" in msgs
     assert d["convergence"]["converged"] is False
@@ -463,16 +508,74 @@ def test_tool_fsdt_paths_agree_when_there_is_no_shear(sandwich):
     assert ritz == pytest.approx(closed, rel=1e-12)
 
 
-def test_tool_refuses_to_claim_exact_fsdt_for_angle_ply(iso_case):
-    """D16/D26 이 있으면 **정확하다고 말하지 않는다** — 커플링이 φ 블록에 들어간다."""
-    _, panel = iso_case
-    pm45 = {"unit_system": "SI_mm", "laminae": [
-        {"thickness": 0.6, "angle_deg": ang,
-         "material": {"type": "orthotropic_2d", "E1": 135000.0, "E2": 10000.0,
-                      "G12": 5000.0, "nu12": 0.3, "G13": 400.0, "G23": 160.0}}
-        for ang in (45, -45, 45)]}
-    d = srv.compute_buckling(pm45, panel, loads={"Nxy": 1.0})["data"]
-    fs = d.get("transverse_shear_fsdt")
-    assert fs is not None and fs["exact"] is False
-    assert "3MN" in fs["definition"] or "담지 않았다" in fs["definition"]
-    assert "정확한 FSDT 전단 좌굴을 내지 않는다" in d["transverse_shear"]["note"]
+_PM45 = {"unit_system": "SI_mm", "laminae": [
+    {"thickness": 0.6, "angle_deg": ang,
+     "material": {"type": "orthotropic_2d", "E1": 135000.0, "E2": 10000.0,
+                  "G12": 5000.0, "nu12": 0.3, "G13": 400.0, "G23": 160.0}}
+    for ang in (45, -45, 45)]}
+
+
+def test_tool_uses_the_coupled_solve_for_angle_ply():
+    """D16/D26 이 있으면 **3MN 결합 풀이**로 푼다(§23.4) — 모드별 축약이 안 된다."""
+    d = srv.compute_buckling(_PM45, {"Lx": 300.0, "Ly": 200.0},
+                             loads={"Nxy": 1.0})["data"]
+    fs = d["transverse_shear_fsdt"]
+    assert fs["exact"] is True and fs["coupled"] is True
+    assert fs["dof"] == 3 * fs["terms"][0] * fs["terms"][1]
+    assert fs["multiplier"] < d["critical"]["multiplier"]      # 실측 1.15배
+    assert "결합 풀이" in d["transverse_shear"]["note"]
+
+
+def test_both_shear_signs_get_the_fsdt_correction():
+    """약한 부호가 지배하는데 그쪽에 보정을 안 걸면 거꾸로다."""
+    d = srv.compute_buckling(_PM45, {"Lx": 300.0, "Ly": 200.0},
+                             loads={"Nxy": 1.0})["data"]
+    fs = d["transverse_shear_fsdt"]
+    rev_cpt = d["reversed_load_set"]["multiplier"]
+    rev_fsdt = fs["multiplier_shear_reversed"]
+    assert rev_fsdt < rev_cpt                                   # 보정이 걸렸다
+    assert fs["multiplier_shear_reversed"] != fs["multiplier"]   # 부호가 갈린다
+    # 지배값은 **네 값 중 가장 작은 것**이다
+    assert d["governing_multiplier"]["value"] == pytest.approx(
+        min(d["critical"]["multiplier"], rev_cpt, fs["multiplier"], rev_fsdt))
+
+
+def test_coupled_assembly_matches_direct_energy_integration():
+    """**D16/D26 블록의 유일한 검증 경로다** — 문헌값이 없다.
+
+    처음에 교차 블록에 2배를 넣어 비등방 에너지가 3.5% 틀렸고 이 시험이 잡았다.
+    남은 차이가 적분 오차임을 수렴 차수(격자 2배마다 4배)로 보인다.
+    """
+    m = n = 3
+    coeff = np.cos(np.arange(3 * m * n) * 1.37) + 0.21
+    k, g = R.fsdt_full_matrices(ANI, 55.0, 23.0, 1.0, 1.0, m, n, 1.3, -0.4, 0.9)
+    u_mat = 0.5 * coeff @ k @ coeff
+    rels = []
+    for nq in (301, 601, 1201, 2401):
+        u_q, _ = _fsdt_energy_quad(ANI, 55.0, 23.0, 1.0, 1.0, m, n, coeff,
+                                   1.3, -0.4, 0.9, nq)
+        rels.append(abs(u_mat - u_q) / abs(u_q))
+    assert rels[-1] < 1e-7
+    for coarse, fine in zip(rels, rels[1:]):
+        assert coarse / fine == pytest.approx(4.0, rel=0.05)
+
+
+@pytest.mark.parametrize("loads", [(1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.5, 0.2, 1.0)])
+def test_coupled_solve_agrees_with_the_diagonal_method_without_twist(loads):
+    """D16=D26=0 이면 두 방식이 같은 문제다 — 3MN 결합과 대각 교체가 같아야 한다."""
+    nx, ny, nxy = loads
+    for a55, a44 in ((200.0, 80.0), (40.0, 40.0)):
+        k, g = R.fsdt_full_matrices(ORT, a55, a44, 300.0, 200.0, 10, 10, nx, ny, nxy)
+        mu, _ = R._solve_pencil(k, g)
+        pos = mu[mu > R.RITZ_EIG_FLOOR]
+        three = 1.0 / pos.max()
+        diag = R.critical_multiplier(ORT, 300.0, 200.0, nx, ny, nxy, 10, 10,
+                                     transverse_shear=(a55, a44))["positive"]["multiplier"]
+        assert three == pytest.approx(diag, rel=1e-9)
+
+
+def test_coupled_term_counts_respect_the_dof_cap():
+    for a, b in ((300.0, 200.0), (5000.0, 100.0), (20000.0, 50.0)):
+        m, n = R.fsdt_term_counts(a, b, R.RITZ_PROBE_BASE)
+        assert 3 * m * n <= R.RITZ_FSDT_DOF_CAP
+        assert m >= R.RITZ_FSDT_TERMS_FLOOR and n >= R.RITZ_FSDT_TERMS_FLOOR

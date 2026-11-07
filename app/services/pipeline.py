@@ -1365,19 +1365,48 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
         # 다시 풀어 **정확한** 값을 낸다 — 전단이 없을 때 buckling_ncr_fsdt 와 1e-16 일치.
         inv_a = 1.0 / units.FROM_SI[si.unit_system]["A"]
         twisted = float(D_use[0, 2]) != 0.0 or float(D_use[1, 2]) != 0.0
-        fs = (None if twisted else
-              RITZ.buckling_multiplier(D_use, a, b, nx * to_si, ny * to_si, nxy * to_si,
-                                       transverse_shear=(flex["A55"] * inv_a,
-                                                         flex["A44"] * inv_a)))
+        a55_si, a44_si = flex["A55"] * inv_a, flex["A44"] * inv_a
+        if twisted:
+            # 커플링이 회전(φ) 블록에서 모드를 묶으므로 **3MN 결합 풀이**다(§23.4)
+            cp = RITZ.fsdt_coupled_multiplier(D_use, a55_si, a44_si, a, b,
+                                              nx * to_si, ny * to_si, nxy * to_si)
+            fs = ({"positive": {"multiplier": cp["multiplier"], "mode": list(cp["mode"]),
+                                "mode_at_basis_edge": cp["mode_at_basis_edge"]},
+                   "converged": cp["converged"], "convergence_gap": cp["convergence_gap"],
+                   "terms": cp["terms"], "dof": cp["dof"], "coupled": True}
+                  if cp is not None else None)
+        else:
+            fs = RITZ.buckling_multiplier(D_use, a, b, nx * to_si, ny * to_si, nxy * to_si,
+                                          transverse_shear=(a55_si, a44_si))
         if fs is not None and fs.get("positive"):
             fsm = fs["positive"]["multiplier"]
+            # **전단 부호를 뒤집은 쪽도 FSDT 로 푼다.** 약한 쪽이 지배하는데 그쪽에 보정을
+            # 안 걸면 거꾸로다 — 각적층에서 두 부호가 실측 최대 7.7배 갈린다.
+            rev = None
+            if nxy != 0.0:
+                if twisted:
+                    cpr = RITZ.fsdt_coupled_multiplier(D_use, a55_si, a44_si, a, b,
+                                                       nx * to_si, ny * to_si, -nxy * to_si)
+                    rev = cpr["multiplier"] if cpr is not None else None
+                else:
+                    fsr = RITZ.buckling_multiplier(D_use, a, b, nx * to_si, ny * to_si,
+                                                   -nxy * to_si,
+                                                   transverse_shear=(a55_si, a44_si))
+                    rev = (fsr["positive"]["multiplier"]
+                           if fsr is not None and fsr.get("positive") else None)
             data["transverse_shear_fsdt"] = {
                 "multiplier": fsm, "loads": _scaled(fsm), "mode": fs["positive"]["mode"],
                 "converged": fs["converged"], "convergence_gap": fs["convergence_gap"],
-                "exact": True,
-                "definition": ("모드별 정확 FSDT 강성(w·φx·φy 3×3 의 정적 축약)을 Ritz 대각에 "
-                               "넣고 다시 푼 값이다. 전단이 없을 때 압축 경로의 "
-                               "transverse_shear_fsdt 와 1e-16 으로 일치한다"),
+                "exact": True, "coupled": bool(fs.get("coupled")),
+                "terms": fs.get("terms"), "dof": fs.get("dof"),
+                **({"multiplier_shear_reversed": rev} if rev is not None else {}),
+                "definition": (("w·φx·φy 세 장을 모두 미지수로 둔 3MN 결합 풀이다 — D16/D26 이 "
+                                "회전의 비틀림 곡률로 **모드 사이**를 묶어 모드별 축약이 "
+                                "성립하지 않기 때문이다(§23.4). 에너지 직접 적분으로 검산했다")
+                               if fs.get("coupled") else
+                               ("모드별 정확 FSDT 강성(w·φx·φy 3×3 의 정적 축약)을 Ritz 대각에 "
+                                "넣고 다시 푼 값이다. 전단이 없을 때 압축 경로의 "
+                                "transverse_shear_fsdt 와 1e-16 으로 일치한다")),
             }
             if fsm < pos["multiplier"] * 0.98:
                 warnings.append(item("W130", field="transverse_shear_fsdt",
@@ -1386,26 +1415,25 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                                             f"({pos['multiplier']/fsm:.3g}배). critical.multiplier "
                                             f"는 고전 판이론 값이라 그만큼 비보수다 — 판정에는 "
                                             f"governing_multiplier 를 쓸 것"))
-        if twisted and flex.get("buckling_factor") is not None:
-            # 정확하지는 않지만 **방향은 확실하다**(횡전단은 언제나 무르게 만든다) — 그래서
-            # 지시값을 내고 governing 에 넣는다. 안 내면 headline 이 CPT 에 머물러 비보수다.
+        if twisted and not data.get("transverse_shear_fsdt") and flex.get("buckling_factor"):
+            # 결합 풀이가 실패한 자리만 — 방향은 확실하므로 지시값이라도 낸다
             ind = pos["multiplier"] * flex["buckling_factor"]
             data["transverse_shear_fsdt"] = {
                 "multiplier": ind, "loads": _scaled(ind), "exact": False,
-                "definition": ("**D16/D26 ≠ 0 이라 정확하지 않다** — 굽힘-비틀림 커플링이 "
-                               "회전(φ) 블록에 들어가 3MN 조립이 필요하고 담지 않았다. "
-                               "CPT 임계 모드에서 구한 모드별 FSDT/CPT 강성비를 걸어 "
-                               "**보수 쪽으로만** 쓴 지시값이다"),
+                "definition": ("3MN 결합 풀이가 고유값을 찾지 못해 모드별 FSDT/CPT 강성비를 "
+                               "걸어 **보수 쪽으로만** 쓴 지시값이다"),
             }
-        note = ("D16/D26 ≠ 0 이라 **정확한 FSDT 전단 좌굴을 내지 않는다** — 굽힘-비틀림 "
-                "커플링이 회전(φ) 블록에 들어가 3MN 조립이 필요하고 담지 않았다. "
-                "transverse_shear_fsdt 는 강성비를 걸어 보수 쪽으로만 쓴 지시값이다"
+        note = ("D16/D26 ≠ 0 이라 **3MN 결합 풀이**로 푼다 — 굽힘-비틀림 커플링이 회전(φ)의 "
+                "비틀림 곡률로 모드 사이를 묶어 모드별 축약이 성립하지 않는다(§23.4)"
                 if twisted else
                 "FSDT 는 transverse_shear_fsdt 에 **정확히** 들어 있다(D16=D26=0 이라 전단 "
                 "유연성이 Ritz 대각에만 들어간다)")
         data["transverse_shear"] = {**flex, "note": note}
     if data.get("transverse_shear_fsdt"):
-        sign_cands.append(data["transverse_shear_fsdt"]["multiplier"])
+        tsf = data["transverse_shear_fsdt"]
+        sign_cands.append(tsf["multiplier"])
+        if tsf.get("multiplier_shear_reversed") is not None:
+            sign_cands.append(tsf["multiplier_shear_reversed"])
     data["governing_multiplier"] = {
         "value": min(sign_cands),
         "meaning": ("판정에 쓸 값이다 — 전단 두 방향과 횡전단 유연성(FSDT)까지 넣어 가장 "
@@ -2762,27 +2790,32 @@ def _ritz_shear_block(si, d_use, nx_c, ny_c, nxy_c, lx, ly, warnings, field):
         inv_a = 1.0 / units.FROM_SI[si.unit_system]["A"]
         a55_si, a44_si = flex["A55"] * inv_a, flex["A44"] * inv_a
         twisted = float(d_use[0, 2]) != 0.0 or float(d_use[1, 2]) != 0.0
-        fs = (None if twisted else
-              RITZ.buckling_multiplier(d_use, lx, ly, nx, ny, nxy,
-                                       transverse_shear=(a55_si, a44_si)))
+        if twisted:
+            cp = RITZ.fsdt_coupled_multiplier(d_use, a55_si, a44_si, lx, ly, nx, ny, nxy)
+            fs = ({"positive": {"multiplier": cp["multiplier"], "mode": list(cp["mode"])},
+                   "converged": cp["converged"], "convergence_gap": cp["convergence_gap"],
+                   "coupled": True} if cp is not None else None)
+        else:
+            fs = RITZ.buckling_multiplier(d_use, lx, ly, nx, ny, nxy,
+                                          transverse_shear=(a55_si, a44_si))
         if fs is not None and fs.get("positive"):
             lam_eff = fs["positive"]["multiplier"]
             blk["transverse_shear_fsdt"] = {
                 "multiplier": lam_eff, "mode": fs["positive"]["mode"],
                 "converged": fs["converged"], "convergence_gap": fs["convergence_gap"],
-                "exact": True,
-                "definition": ("w·φx·φy 3×3 의 정적 축약으로 얻은 모드별 정확 FSDT 강성을 "
-                               "Ritz 대각에 넣고 다시 푼 값이다. 전단이 없을 때 "
-                               "buckling_ncr_fsdt(전 모드 최소)와 1e-16 으로 일치한다"),
+                "exact": True, "coupled": bool(fs.get("coupled")),
+                "definition": (("w·φx·φy 세 장을 모두 미지수로 둔 3MN 결합 풀이다 — D16/D26 이 "
+                                "모드 사이를 묶기 때문이다(§23.4)")
+                               if fs.get("coupled") else
+                               ("모드별 정확 FSDT 강성을 Ritz 대각에 넣고 다시 푼 값이다. 전단이 "
+                                "없을 때 buckling_ncr_fsdt(전 모드 최소)와 1e-16 으로 일치한다")),
             }
         else:
             lam_eff = lam_cpt * flex["buckling_factor"]
             blk["transverse_shear_fsdt"] = {
                 "multiplier": lam_eff, "exact": False,
-                "definition": ("**D16/D26 ≠ 0 이라 정확하지 않다** — 굽힘-비틀림 커플링이 "
-                               "회전(φ) 블록에 들어가 3MN 조립이 필요하고 담지 않았다. "
-                               "CPT 임계 모드에서 구한 FSDT/CPT 강성비를 걸어 **보수 쪽으로만** "
-                               "쓴 지시값이다"),
+                "definition": ("결합 풀이가 고유값을 찾지 못해 모드별 FSDT/CPT 강성비를 걸어 "
+                               "**보수 쪽으로만** 쓴 지시값이다"),
             }
         blk["multiplier"] = lam_eff
         blk["multiplier_uncorrected"] = lam_cpt

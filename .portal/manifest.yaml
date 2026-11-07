@@ -1,7 +1,7 @@
 schema_version: 2
 id: laminate_analyzer_mcp
 name: Laminate Analyzer MCP
-version: 0.26.0
+version: 0.27.0
 owner: cae-automation
 status: beta
 app_type: web_app
@@ -76,7 +76,11 @@ description: |
     (교과서 꼴은 A55=1e18 에서 100% 틀렸다). 전단 좌굴에도 FSDT 를 넣었다 —
     D16=D26=0 이면 Ritz 대각 교체만으로 정확하고(전단 없을 때 폐형해와 1e-16 일치)
     실측 샌드위치 순수 전단에서 CPT 가 **13.5배 비보수**다(임계 모드 (2,2)→(11,11)).
-    D16/D26 이 있으면 정확한 값을 담지 않고 보수 쪽 지시값을 exact: false 로 낸다.
+    D16/D26 이 있으면 w·φx·φy 세 장을 함께 푸는 3MN 결합 풀이로 간다(§23.4) —
+    커플링이 회전의 비틀림 곡률로 모드 사이를 묶어 모드별 축약이 성립하지 않는다.
+    D16/D26 블록은 문헌값이 없어 에너지 직접 적분으로 검산했다(교차 블록에 2배를 넣어
+    3.5% 틀렸던 것을 그 시험이 잡았다). 전단 두 부호 모두 FSDT 로 푼다 — 약한 쪽에
+    보정을 안 걸면 지배값이 3.9% 비보수다.
   - 지배 파손모드 게이트: 압축 하중에 panel 을 주면 강도·좌굴 여유를 같은 척도로 정렬해
     governing_mode 를 알려준다(실측 410배 모순 봉쇄). 열해석은 N^T 를 노출하고 면내 구속 시
     좌굴 여유·ΔT_cr 을 함께 낸다. compute_buckling·compute_natural_frequencies 는

@@ -544,8 +544,11 @@ R1 이 이 길이다). 이때 `slow_crack_growth` 의 정적 피로 게이트를
 
 **읽는 순서**
 1. `governing_multiplier.value` — 판정에 쓸 값이다(전단 두 방향 + FSDT 중 가장 작은 것)
-2. `transverse_shear_fsdt.exact` — `true` 면 모드별 정확해다. `false` 면 D16/D26 이 있어
-   강성비를 걸어 **보수 쪽으로만** 쓴 지시값이다(정확한 값은 담지 않았다)
+2. `transverse_shear_fsdt.exact` — 정상은 `true` 다. `coupled: true` 면 D16/D26 이 있어
+   w·φx·φy 세 장을 함께 푼 3MN 결합 풀이다(§23.4). `exact: false` 는 결합 풀이가 고유값을
+   못 찾은 드문 자리로, 강성비를 걸어 보수 쪽으로만 쓴 지시값이다
+2b. `transverse_shear_fsdt.multiplier_shear_reversed` — 전단 부호를 뒤집은 쪽의 FSDT 값이다.
+   각적층은 **약한 부호가 지배**하므로 이 값이 더 작을 수 있다(실측 ±45 판에서 5.1배)
 3. `transverse_shear_fsdt.mode` — CPT 모드보다 **고차로 옮겨가면** 코어 전단 크림핑이다
 4. `transverse_shear.R_s` — 0.02 초과면 횡전단이 유의하다는 진단 지표다
 
@@ -558,4 +561,3 @@ R1 이 이 길이다). 이때 `slow_crack_growth` 의 정적 피로 게이트를
 
 **`frequency_factor` 는 아직 1차 근사다**(`1/√(1+R_s)`). 좌굴 쪽만 정확해로 바꿨다 —
 진동수는 §17.6.3 의 정의를 그대로 쓴다.
-

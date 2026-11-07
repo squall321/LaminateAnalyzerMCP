@@ -172,6 +172,111 @@ def geometric(a: float, b: float, m_terms: int, n_terms: int,
     return g
 
 
+# 3장(w·φx·φy) 결합 풀이의 자유도 상한 — 비용이 (3MN)³ 으로 자란다.
+# 2400 이면 eigh 가 단일 스레드 0.3초쯤이다(실측). 넘으면 기저를 줄이고 수렴 간격으로 알린다.
+RITZ_FSDT_DOF_CAP = 2400
+RITZ_FSDT_TERMS_FLOOR = 6
+
+
+def fsdt_term_counts(a: float, b: float, base: int = RITZ_TERMS_BASE) -> tuple[int, int]:
+    """3장 결합 풀이용 항수 — 자유도 상한에 맞춰 줄인다(결정론)."""
+    m, n = term_counts(a, b, base)
+    dof = 3 * m * n
+    if dof <= RITZ_FSDT_DOF_CAP:
+        return m, n
+    f = (RITZ_FSDT_DOF_CAP / dof) ** 0.5
+    return (max(RITZ_FSDT_TERMS_FLOOR, int(m * f)),
+            max(RITZ_FSDT_TERMS_FLOOR, int(n * f)))
+
+
+def fsdt_full_matrices(Dm: np.ndarray, a55: float, a44: float, a: float, b: float,
+                       m_terms: int, n_terms: int,
+                       nx: float, ny: float, nxy: float) -> tuple[np.ndarray, np.ndarray]:
+    """w·φx·φy 세 장을 모두 미지수로 둔 3MN 계 (계획서 §23.4).
+
+    **D16/D26 이 있을 때만 필요하다.** 굽힘-비틀림 커플링은 회전(φ)의 비틀림 곡률을 통해
+    **모드 사이**를 묶으므로 모드별 축약이 성립하지 않는다. A55/A44 블록과 w-φ 결합은 전부
+    대각이고, Nxy 는 기하 행렬의 w 블록만 묶는다.
+
+        κx = φx,x,  κy = φy,y,  κxy = φx,y + φy,x
+        γxz = w,x + φx,  γyz = w,y + φy
+        J[i,j] = ∫∫Φ_i Ψ_j = SCx[m_i,m_j]·SCy[n_i,n_j]      (Φ=sin·sin, Ψ=cos·cos)
+
+    `Kxy` 는 [X,Y] 와 [Y,X] 두 자리에 모두 들어가므로 **목표 계수의 절반**을 담는다 —
+    처음에 두 배를 넣어 비등방 에너지가 3.5% 틀렸고, 에너지 직접 적분으로 잡았다.
+    """
+    d11, d12, d16 = float(Dm[0, 0]), float(Dm[0, 1]), float(Dm[0, 2])
+    d22, d26 = float(Dm[1, 1]), float(Dm[1, 2])
+    d66 = float(Dm[2, 2])
+    am = np.arange(1, m_terms + 1) * np.pi / a
+    bn = np.arange(1, n_terms + 1) * np.pi / b
+    AL, BE = np.meshgrid(am, bn, indexing="ij")
+    al, be = AL.ravel(), BE.ravel()
+    c = a * b / 4.0
+    p = m_terms * n_terms
+    zero = np.zeros((p, p))
+    k_ww = np.diag(c * (a55 * al ** 2 + a44 * be ** 2))
+    k_wx = np.diag(c * (a55 * al))
+    k_wy = np.diag(c * (a44 * be))
+    k_xx = np.diag(c * (a55 + d11 * al ** 2 + d66 * be ** 2))
+    k_xy = np.diag(c * ((d12 + d66) * al * be))
+    k_yy = np.diag(c * (a44 + d22 * be ** 2 + d66 * al ** 2))
+    if abs(d16) + abs(d26) > 0.0:
+        sc_x = _cos_sin(m_terms, m_terms, a).T
+        sc_y = _cos_sin(n_terms, n_terms, b).T
+        ones_m = np.ones((m_terms, m_terms))
+        ones_n = np.ones((n_terms, n_terms))
+        ai_bj = np.kron((am[:, None] * ones_m) * sc_x, (ones_n * bn[None, :]) * sc_y)
+        ai_aj = np.kron((am[:, None] * am[None, :]) * sc_x, ones_n * sc_y)
+        bi_bj = np.kron(ones_m * sc_x, (bn[:, None] * bn[None, :]) * sc_y)
+        bi_aj = np.kron((ones_m * am[None, :]) * sc_x, (bn[:, None] * ones_n) * sc_y)
+        k_xx = k_xx - 2.0 * d16 * ai_bj
+        k_yy = k_yy - 2.0 * d26 * bi_aj
+        k_xy = k_xy - d16 * ai_aj - d26 * bi_bj.T
+    k = np.block([[k_ww, k_wx, k_wy],
+                  [k_wx.T, k_xx, k_xy],
+                  [k_wy.T, k_xy.T, k_yy]])
+    g_ww = geometric(a, b, m_terms, n_terms, nx, ny, nxy)
+    g = np.block([[g_ww, zero, zero], [zero, zero, zero], [zero, zero, zero]])
+    return 0.5 * (k + k.T), 0.5 * (g + g.T)
+
+
+def fsdt_coupled_multiplier(Dm: np.ndarray, a55: float, a44: float, a: float, b: float,
+                            nx: float, ny: float, nxy: float) -> dict | None:
+    """D16/D26 이 있는 적층의 **정확한** FSDT 좌굴 배수 — 두 격자로 수렴까지 낸다."""
+    m_c, n_c = fsdt_term_counts(a, b, RITZ_TERMS_BASE)
+    m_f, n_f = fsdt_term_counts(a, b, RITZ_PROBE_BASE)
+    out: dict = {"terms": [int(m_f), int(n_f)], "terms_coarse": [int(m_c), int(n_c)],
+                 "dof": int(3 * m_f * n_f), "bound": "upper"}
+    vals = {}
+    for key, (mt, nt) in (("coarse", (m_c, n_c)), ("fine", (m_f, n_f))):
+        k, g = fsdt_full_matrices(Dm, a55, a44, a, b, mt, nt, nx, ny, nxy)
+        sol = _solve_pencil(k, g)
+        if sol is None:
+            return None
+        mu, vecs = sol
+        mask = mu > RITZ_EIG_FLOOR
+        if not mask.any():
+            return None
+        sel = np.flatnonzero(mask)
+        j = sel[np.argmax(mu[sel])]
+        # 지배 모드는 **w 성분**에서 읽는다 (앞 MN 개)
+        vals[key] = (float(1.0 / mu[j]),
+                     _dominant_mode(vecs[: mt * nt, j], mt, nt), (mt, nt))
+    (lam_f, mode_f, (mt_f, nt_f)) = vals["fine"]
+    (lam_c, _, _) = vals["coarse"]
+    gap = abs(lam_f - lam_c) / abs(lam_f) if lam_f != 0.0 else float("inf")
+    out.update({
+        "multiplier": lam_f, "mode": mode_f,
+        "multiplier_coarse": lam_c, "convergence_gap": gap,
+        "converged": bool(gap <= RITZ_CONVERGENCE_WARN),
+        "mode_at_basis_edge": bool(mode_f[0] >= RITZ_EDGE_FRACTION * mt_f
+                                   or mode_f[1] >= RITZ_EDGE_FRACTION * nt_f),
+        "truncated": bool(3 * mt_f * nt_f >= RITZ_FSDT_DOF_CAP),
+    })
+    return out
+
+
 def _solve_pencil(k: np.ndarray, g: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     """K A = λ G A 를 표준 대칭 문제로 바꿔 푼다. K 가 양정이 아니면 None."""
     try:

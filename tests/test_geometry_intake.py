@@ -752,7 +752,7 @@ def test_agreeing_material_keys_stay_quiet():
     assert not any("다른 값으로" in n for n in env["data"]["geometry_notes"])
 
 
-# ── StepForge 판 치수 착지 (D-679, main d2f3c30 · 포트 9526) ──────────────────
+# ── StepForge 판 치수 착지 (D-679, main d2f3c30) ──────────────────────────────
 # **값을 지어내지 않았다.** 아래 LIVE_* 는 2026-11-07 에 StepForge 가 라이브에서 불러
 # 보고 알려 준 실제 값이다(300 × 16.1 판 셋, 시험 과제). 비정사각 네 갈래를 이 값과
 # 그 변형으로 끝까지 돌린다.
@@ -812,7 +812,7 @@ def test_live_chain_runs_to_shear_buckling():
     assert conv["converged"] is True and conv["truncated"] is False
 
 
-# StepForge 가 라이브(포트 9526 · main d2f3c30)에서 불러 적어 준 **실제** 비직사각 외곽.
+# StepForge 가 라이브(main d2f3c30)에서 불러 적어 준 **실제** 비직사각 외곽.
 # 지어낸 값이 아니다 — 2026-11-07 에 요청해서 받았다.
 LIVE_NONRECT = {
     # ㄱ자 (100×20 + 20×60, 모서리 20×20 을 공유해 넓이 2800 — 3200 이 아니다)

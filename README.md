@@ -88,5 +88,5 @@ claude mcp add --transport http laminate-analyzer \
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -e ".[test]"
-.venv/bin/pytest            # 973 tests
+.venv/bin/pytest            # 전체 회귀 (도구·광고 표면 일치까지 본다)
 ```

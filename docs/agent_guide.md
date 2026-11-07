@@ -451,3 +451,40 @@ C·m·ΔK_th·γ·H·ΔG_b·ℓ_b 가 전부 시험에서 와야 한다. 문헌 
 
 **러프니스로는 예측하지 않는다.** 파면 거칠기 → 인성의 확립된 폐형해가 없어 측정한 Hurst
 지수를 되읽는 지표만 낸다. 수명·인성을 물으면 그것이 불가능하다고 답한다.
+
+## 24. StepForge 형상에서 laminate 만들기 (v0.23.0)
+
+`build_laminate_from_geometry` — StepForge `stackup_profile`/`bend_profile` 출력을 이
+서버의 입력으로 바꾼다. **형상이 알 수 없는 것은 지어내지 않고 거절한다.**
+
+| 형상이 주는 것 | 형상이 못 주는 것 | 어디서 받나 |
+|---|---|---|
+| 층 두께·순서, 외곽 치수, 굽힘 반경 | 섬유 적층각 | 적층 스펙(도면·공정) → `angles=[...]` |
+| | E·ν·강도·피로 | MaterialTwin → `materials={이름: 물성}` |
+| | 하중 축 | 설계 의도 → `load_axis="L1"` 또는 `"L2"` |
+
+**`ready` 를 먼저 본다.** `true` 면 `data.laminate`·`data.panel` 을 다른 도구에 그대로
+넣는다. `false` 면 `data.missing[].where` 가 무엇을 어디서 받는지 말한다 — **반쯤 채운
+laminate 는 나오지 않는다.**
+
+**`load_axis` 를 주는 편이 낫다.** StepForge 의 `L1 ≥ L2` 는 기하 순서이고 이 서버의
+`{Lx, Ly}` 는 하중 순서다(Nx 가 Lx 축을 따른다). 안 주면 긴 변을 Lx 로 두고 경고하는데,
+세장 판에서 뒤집으면 N_cr 이 **최대 4.0배** 달라진다(순응층 게이트는 `min(a,b)` 라 무관).
+
+**`panel_resolution` 을 읽는다.** `source` 가 어느 길로 판 치수를 읽었는지 말한다.
+`equivalent_square`·`equivalent_square_legacy` 면 **종횡비를 잃은 것**이고, 그때 오차 방향은
+도구마다 반대다 — 좌굴은 보수적(실측 18.6배 낮게)이지만 순응층 게이트는 비보수다(5.82배
+과대평가 경고가 아예 안 뜬다). 실제 치수를 알면 `panel={"Lx":…, "Ly":…}` 로 덮어쓸 것.
+
+**`fill` 이 0.9 아래면 직사각 이상화가 약하다.** 이 서버의 판 해석은 전부 직사각 a×b
+가정(Navier·Ritz)이다. 구멍·둥근 모서리·L 자 외곽이면 그만큼 근사다.
+
+**`material_name` 을 쓴다.** `material` 로 적어 보내면 거절하고 키를 고치라고 말한다
+(`material` 은 StepForge `layers[]` 쪽 이름이다). 둘 다 다른 값으로 오면 `material_name`
+을 쓰고 버렸다고 알린다 — 조용히 버리지 않는다.
+
+**굽힘은 `bend` 로.** `bend_profile` 을 넣으면 가장 작은 반경을 골라
+`solve_prescribed_curvature` → `assess_brittle_fracture` 로 이어지는 길이 열린다(포털 절차
+R1 이 이 길이다). 이때 `slow_crack_growth` 의 정적 피로 게이트를 반드시 읽을 것 — 즉시
+여유가 넉넉해도 수명 안에 깨질 수 있다.
+

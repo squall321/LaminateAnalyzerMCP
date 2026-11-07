@@ -574,3 +574,137 @@ def test_empty_notes_add_nothing():
     s["notes"] = []
     env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL}, load_axis="L1")
     assert not any(n.startswith("[StepForge") for n in env["data"]["geometry_notes"])
+
+
+# ── 읽는 칸의 계약 — StepForge 의 CONSUMERS 표와 짝이다 ─────────────────────
+
+class _Watched(dict):
+    """읽힌 키를 기록하는 dict — 중첩된 dict·list 도 감싼다."""
+
+    def __init__(self, src, seen, path=""):
+        super().__init__()
+        self._seen = seen
+        self._path = path
+        for k, v in src.items():
+            super().__setitem__(k, self._wrap(k, v))
+
+    def _wrap(self, k, v):
+        child = f"{self._path}.{k}" if self._path else k
+        if isinstance(v, dict):
+            return _Watched(v, self._seen, child)
+        if isinstance(v, list):
+            return [_Watched(x, self._seen, f"{child}[]") if isinstance(x, dict) else x
+                    for x in v]
+        return v
+
+    def _note(self, k):
+        self._seen.setdefault(self._path, set()).add(k)
+
+    def get(self, k, *a):
+        self._note(k)
+        return super().get(k, *a)
+
+    def __getitem__(self, k):
+        self._note(k)
+        return super().__getitem__(k)
+
+    def __contains__(self, k):
+        self._note(k)
+        return super().__contains__(k)
+
+
+def _full_stackup():
+    """모든 칸을 채운 응답 — 읽히는 칸을 다 드러내려면 비어 있으면 안 된다."""
+    return {
+        "project": "p", "considered": 3, "is_stack": True, "axis": "z",
+        "axis_vector": [0.0, 0.0, 1.0], "basis": "contact_normal_area_weighted",
+        "axis_agreement": 1.0, "job_call": None, "truncated": False, "omitted": 0,
+        "thickness_check": {"sum_layers": 3.0, "bbox_along_axis": 4.0, "agree": False},
+        "outline": {"area": 4830.0, "c1": 35.0, "c2": 34.5, "axes": ["x", "y"],
+                    "L1": 70.0, "L2": 69.0, "L1_axis": [1.0, 0.0, 0.0], "fill": 0.8},
+        "notes": ["그쪽 까닭"],
+        "layers": [{"part": f"P{i}", "order": i, "thickness": 1.0, "material": "AL6061",
+                    "range": [i, i + 1], "area": 100.0} for i in range(3)],
+        "gaps": [{"between": ["P0", "P1"], "gap": 0.5, "contact_area": 100.0,
+                  "overlap_ratio": 1.0}],
+        "for_laminate_analysis": {
+            "unit_system": "SI_mm",
+            "laminae": [{"thickness": 1.0, "material_name": "AL6061"} for _ in range(3)],
+            "total_thickness_mm": 3.0,
+            "panel": {"L1": 70.0, "L2": 69.0, "equivalent_square": 69.5},
+        },
+    }
+
+
+def test_stepforge_fields_read_matches_the_contract():
+    """**읽는 칸이 선언과 같은가** — StepForge 의 CONSUMERS 표와 짝이다.
+
+    내가 목록 밖의 칸을 읽기 시작하면 여기서 걸린다. 그때는 코드를 고치는 것이 아니라
+    `STEPFORGE_FIELDS_READ` 에 더하고 **StepForge 에 알려야** 한다 — 그쪽 표에도
+    올라가야 그쪽 갈래가 그 칸을 말없이 빼지 않는다.
+    """
+    seen: dict[str, set] = {}
+    watched = _Watched(_full_stackup(), seen)
+    env = srv.build_laminate_from_geometry(watched, materials={"AL6061": AL},
+                                           load_axis="L1")
+    assert env["data"]["ready"] is True          # 끝까지 돌아야 읽는 칸이 다 드러난다
+
+    declared = {k: set(v) for k, v in GI.STEPFORGE_FIELDS_READ.items()}
+    extra = {}
+    for path, keys in seen.items():
+        allowed = declared.get(path)
+        if allowed is None:
+            extra[path] = sorted(keys)          # 선언에 없는 **경로**
+        else:
+            over = keys - allowed
+            if over:
+                extra[path] = sorted(over)      # 선언에 없는 **키**
+    assert extra == {}, (
+        f"선언하지 않은 칸을 읽었다: {extra}. STEPFORGE_FIELDS_READ 에 더하고 "
+        f"StepForge 에 알릴 것(그쪽 CONSUMERS 표에도 올라가야 한다)")
+
+
+def test_contract_has_no_unused_declarations():
+    """선언만 하고 안 읽는 칸은 없어야 한다 — 그쪽 표를 쓸데없이 묶는다."""
+    seen: dict[str, set] = {}
+    watched = _Watched(_full_stackup(), seen)
+    srv.build_laminate_from_geometry(watched, materials={"AL6061": AL}, load_axis="L1")
+    # 꼴 ②·옛 꼴·거절 경로도 밟아야 panel 의 다른 키와 reason·interference 가 드러난다
+    for raw in ({"equivalent_square": 69.5}, {"L1": 69.5}, {"Lx": 70.0, "Ly": 69.0}):
+        s = _Watched({**_full_stackup(),
+                      "for_laminate_analysis": {
+                          **_full_stackup()["for_laminate_analysis"], "panel": raw}}, seen)
+        srv.build_laminate_from_geometry(s, materials={"AL6061": AL})
+    for s_raw in ({"is_stack": False, "reason": "r"},
+                  {"is_stack": False, "interference": [{"x": 1}], "reason": "r"}):
+        srv.build_laminate_from_geometry(_Watched(s_raw, seen))
+    # material_name 없이 material 만 — layers 꼴 항목을 블록에 넣은 경우의 대안 경로
+    s_alt = _full_stackup()
+    s_alt["for_laminate_analysis"]["laminae"] = [
+        {"thickness": 1.0, "material": "AL6061"} for _ in range(3)]
+    srv.build_laminate_from_geometry(_Watched(s_alt, seen), materials={"AL6061": AL},
+                                     load_axis="L1")
+    # 맨 위의 laminae·unit_system 판별(맨몸 블록 가리기) — 전체 응답 꼴에서도 밟힌다
+    srv.build_laminate_from_geometry(
+        _Watched({"laminae": [{"thickness": 1.0, "material_name": "AL6061"}],
+                  "unit_system": "SI_mm", "panel": {"L1": 70.0, "L2": 69.0}}, seen),
+        materials={"AL6061": AL}, load_axis="L1")
+
+    unread = {}
+    for path, keys in GI.STEPFORGE_FIELDS_READ.items():
+        got = seen.get(path, set())
+        miss = set(keys) - got
+        if miss:
+            unread[path] = sorted(miss)
+    assert unread == {}, f"선언했지만 읽지 않는 칸: {unread}"
+
+
+def test_bare_block_form_still_works():
+    """맨몸 `for_laminate_analysis` 블록을 넘겨도 돈다 — 내 편의 경로다.
+
+    경로 루트가 달라 계약 시험과는 섞지 않는다(그쪽 CONSUMERS 표는 전체 응답 꼴이다).
+    """
+    blk = _full_stackup()["for_laminate_analysis"]
+    env = srv.build_laminate_from_geometry(blk, materials={"AL6061": AL}, load_axis="L1")
+    assert env["data"]["ready"] is True
+    assert env["data"]["panel"] == {"Lx": 70.0, "Ly": 69.0}

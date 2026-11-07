@@ -29,6 +29,27 @@ MaterialTwin 에서 가져와 넣는다. 이 서버 전체가 그 모양이다(�
 """
 from __future__ import annotations
 
+# ── StepForge 응답에서 **읽는 칸의 계약** (2026-11-07 합의) ───────────────────
+# StepForge 가 이 목록을 그쪽 `core/chatfold.py` 의 `CONSUMERS` 표에 `stackup_profile`
+# 줄로 적었다 — 그쪽 갈래가 이 칸을 말없이 빼면 그쪽 회귀가 깨진다.
+# **이것이 그 거울이다.** 내가 목록 밖의 칸을 읽기 시작하면 내 시험
+# (`test_stepforge_fields_read_matches_the_contract`)이 먼저 걸려 "그쪽에 알려라" 를
+# 일깨운다. 계약을 한 쪽만 지키면 한 쪽만 안다.
+STEPFORGE_FIELDS_READ: dict[str, tuple[str, ...]] = {
+    # 맨 위의 laminae·unit_system 은 **맨몸 블록을 넘겼는지 가리는 데만** 쓴다(_as_block)
+    "": ("is_stack", "reason", "interference", "for_laminate_analysis",
+         "laminae", "unit_system", "gaps", "outline", "thickness_check", "notes"),
+    "for_laminate_analysis": ("unit_system", "laminae", "panel"),
+    "for_laminate_analysis.laminae[]": ("thickness", "material_name", "material"),
+    "for_laminate_analysis.panel": ("L1", "L2", "equivalent_square", "Lx", "Ly"),
+    "outline": ("fill",),
+    "thickness_check": ("sum_layers", "bbox_along_axis", "agree"),
+    "gaps[]": ("gap",),
+}
+# `layers` 는 **읽지 않는다** — `for_laminate_analysis.laminae` 가 같은 값이다.
+# `outline.L1`·`L2`·`L1_axis`·`area`·`c1`·`c2` 도 읽지 않는다 — panel 이 같은 값을 준다.
+# `laminae[].material` 은 `material_name` 이 없을 때의 대안이다(`layers` 꼴을 넘긴 경우).
+
 # 형상이 원리적으로 알 수 없는 것 — 받지 못하면 laminate 를 완성하지 않는다
 GEOMETRY_CANNOT_KNOW = {
     "angle_deg": ("섬유 적층각 — 형상에 없다(공정 스펙이다). 등방 층은 0 으로 둬도 "

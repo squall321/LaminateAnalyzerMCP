@@ -4853,3 +4853,248 @@ def run_crack_tip(payload, ply, crack, applied_stress, applied_shear=None,
                          "소성역·CTOD 는 소규모항복 가정이다 — regime 과 ssy_validity 를 먼저 볼 것",
                          *_source_assumptions(si),
                      ], include_debug=include_debug, t0=t0)
+FLAW_KEYS = ("a", "geometry", "width", "Y")
+WEIBULL_KEYS = ("m", "sigma_0", "volume", "volume_0")
+SCG_KEYS = ("A", "n", "duration_s")
+WEIBULL_REPORT_PF = (0.001, 0.01, 0.1, 0.5)      # 고정 격자 — 결정론
+
+
+def run_brittle_fracture(payload, ply, fracture, applied_stress=None, flaw=None,
+                         weibull=None, slow_crack_growth=None,
+                         include_debug: bool = False) -> dict:
+    """취성 파괴 — 임계 결함크기·Weibull 산포·느린 균열성장 (assess_brittle_fracture, §20.2)."""
+    from app.solver import brittle as BR
+    from app.solver import cracktip as CT
+    t0 = time.perf_counter()
+    si, errors, warnings = VAL.validate_and_convert(payload)
+    if errors:
+        return ENV.build(data=None, errors=errors, warnings=warnings, payload=payload,
+                         unit_system=payload.get("unit_system") if isinstance(payload, dict) else None,
+                         include_debug=include_debug, t0=t0)
+    n_ply = len(si.plies)
+    tosi, f = units.TO_SI[si.unit_system], units.FROM_SI[si.unit_system]
+    err = None
+    if not isinstance(ply, int) or isinstance(ply, bool) or not (0 <= ply < n_ply):
+        err = item("E100", field="ply", detail=f"ply는 0..{n_ply - 1} 정수여야 합니다")
+    elif not (isinstance(fracture, dict) and _num_ok(fracture.get("K_Ic"))):
+        err = item("E100", field="fracture.K_Ic",
+                   detail='fracture 는 {"K_Ic": 양수} 여야 합니다 (SI: Pa√m, SI_mm: MPa√mm)')
+    elif flaw is not None and (not isinstance(flaw, dict) or set(flaw) - set(FLAW_KEYS)):
+        err = item("E100", field="flaw",
+                   detail=f'flaw 는 {{{", ".join(FLAW_KEYS)}}} 중의 키만 받습니다')
+    elif applied_stress is None and flaw is None:
+        err = item("E100", field="applied_stress",
+                   detail="applied_stress 나 flaw 중 적어도 하나는 있어야 합니다 — "
+                          "응력을 주면 임계 결함크기를, 결함을 주면 임계 응력을 냅니다")
+    if err is not None:
+        return ENV.build(data=None, errors=[err], warnings=warnings, payload=payload,
+                         unit_system=si.unit_system, include_debug=include_debug, t0=t0)
+
+    p_ = si.plies[ply]
+    if not p_.is_isotropic:
+        return ENV.build(
+            data=None,
+            errors=[item("E100", field="ply",
+                         detail=f"laminae[{ply}] 가 직교이방입니다 — 이 도구의 K 식은 등방 "
+                                f"가정입니다(유리·세라믹·수지). 섬유 복합재의 층내 파괴는 "
+                                f"§20.3 을 쓰세요")],
+            warnings=warnings, payload=payload, unit_system=si.unit_system,
+            include_debug=include_debug, t0=t0)
+
+    kic = float(fracture["K_Ic"]) * tosi["stress_intensity"]
+    geom = (flaw or {}).get("geometry", "edge_crack_infinite")
+    if not isinstance(geom, str) or geom not in CT.GEOMETRIES:
+        return ENV.build(data=None, errors=[item("E100", field="flaw.geometry",
+                                                 detail=f"flaw.geometry 는 {sorted(CT.GEOMETRIES)} "
+                                                        f"중 하나여야 합니다")],
+                         warnings=warnings, payload=payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    a_si = (float(flaw["a"]) * tosi["length"]
+            if flaw is not None and _num_ok(flaw.get("a")) else None)
+    w_si = (float(flaw["width"]) * tosi["length"]
+            if flaw is not None and _num_ok(flaw.get("width")) else None)
+    sig_si = (float(applied_stress) * tosi["modulus"]
+              if _num_ok(applied_stress, positive=False) else None)
+    gf = CT.geometry_factors(geom, a_si if a_si else 1.0, w_si, sig_si or 0.0)
+    if gf is None:
+        return ENV.build(data=None, errors=[item("E100", field="flaw.width",
+                                                 detail=f"geometry={geom} 는 flaw.width 가 필요합니다")],
+                         warnings=warnings, payload=payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    y_fac = (float(flaw["Y"]) if flaw is not None and _num_ok(flaw.get("Y")) else gf["Y"])
+
+    data: dict = {
+        "ply": {"index": ply, "E": p_.E1 * f["modulus"], "nu": p_.nu12, "name": p_.name},
+        "K_Ic": float(fracture["K_Ic"]),
+        "flaw_geometry": {"geometry": geom, "Y": y_fac,
+                          "Y_source": ("explicit" if flaw is not None and _num_ok(flaw.get("Y"))
+                                       else "geometry"),
+                          "note": gf["note"]},
+    }
+    warn = list(warnings)
+
+    # ── 임계 결함크기 ↔ 임계 응력 (정확히 서로 역) ────────────────────────
+    if sig_si is not None and sig_si > 0:
+        a_c = BR.critical_flaw_size(kic, y_fac, sig_si)
+        data["critical_flaw_size"] = {
+            "a_c": a_c * f["z"] if a_c else None,
+            "applied_stress": float(applied_stress),
+            "definition": "a_c = (1/π)(K_Ic/Yσ)² — 이보다 큰 결함은 이 응력에서 즉시 자란다",
+        }
+    if a_si is not None:
+        s_c = BR.critical_stress(kic, y_fac, a_si)
+        k_now = CT.stress_intensity(sig_si, a_si, y_fac) if sig_si and sig_si > 0 else None
+        data["critical_stress"] = {
+            "sigma_c": s_c * f["modulus"] if s_c else None,
+            "flaw_size": float(flaw["a"]),
+            "definition": "σ_c = K_Ic/(Y√(πa)) — critical_flaw_size 의 정확한 역함수다",
+        }
+        if k_now is not None and s_c is not None:
+            data["margin"] = {
+                "K_I": k_now * f["stress_intensity"],
+                "K_I_over_K_Ic": k_now / kic,
+                "stress_margin": s_c / sig_si,
+                "flaw_margin": (BR.critical_flaw_size(kic, y_fac, sig_si) / a_si),
+                "meaning": ("stress_margin = σ_c/σ, flaw_margin = a_c/a. 둘 다 1 보다 커야 "
+                            "한다. flaw_margin 은 응력의 **제곱**으로 변한다 — 굽힘반경을 "
+                            "절반으로 줄이면 허용 결함은 1/4 이 된다"),
+            }
+            if k_now >= kic:
+                warn.append(item("W130", field="margin",
+                                 detail=f"**K_I 가 K_Ic 에 도달했다(여유 {s_c / sig_si:.3g})** — "
+                                        f"이 결함·응력 조합에서 즉시 깨진다"))
+
+    # ── Weibull 산포 ───────────────────────────────────────────────────────
+    if isinstance(weibull, dict):
+        extra = set(weibull) - set(WEIBULL_KEYS)
+        if extra or not (_num_ok(weibull.get("m")) and _num_ok(weibull.get("sigma_0"))):
+            warn.append(item("W120", field="weibull",
+                             detail=f'weibull 은 {{{", ".join(WEIBULL_KEYS)}}} 이고 m·sigma_0 '
+                                    f'가 양수여야 합니다 — 건너뛰었다'))
+        else:
+            m_w = float(weibull["m"])
+            s0_w = float(weibull["sigma_0"]) * tosi["modulus"]
+            vol = float(weibull.get("volume") or 1.0)
+            vol0 = float(weibull.get("volume_0") or 1.0)
+            blk = {
+                "m": m_w, "sigma_0": float(weibull["sigma_0"]),
+                "volume_ratio": vol / vol0,
+                "strength_at_probability": {
+                    f"{pf:g}": (lambda v: v * f["modulus"] if v else None)(
+                        BR.weibull_strength_at_probability(pf, s0_w, m_w, vol, vol0))
+                    for pf in WEIBULL_REPORT_PF},
+                "definition": ("P_f = 1 − exp[−(σ/σ₀)^m·(V/V₀)]. σ=σ₀·V=V₀ 에서 P_f = 1−1/e "
+                               "= 0.6321 이 σ₀ 의 정의다. V/V₀ 는 비이므로 단위가 지워진다"),
+            }
+            if sig_si is not None and sig_si > 0:
+                blk["failure_probability"] = BR.weibull_failure_probability(
+                    sig_si, s0_w, m_w, vol, vol0)
+            if vol != vol0:
+                blk["volume_scaling"] = {
+                    "strength_ratio": BR.weibull_volume_scaling(m_w, vol, vol0),
+                    "meaning": "σ(V)/σ(V₀) = (V₀/V)^(1/m) — 큰 것이 약하다(결함을 더 많이 담는다)",
+                }
+            data["weibull"] = blk
+            lo_m, hi_m = BR.WEIBULL_M_TYPICAL
+            if not (lo_m <= m_w <= hi_m):
+                warn.append(item("W130", field="weibull.m",
+                                 detail=f"형상모수 m = {m_w:.3g} 가 통상 범위({lo_m}~{hi_m}) 밖이다 "
+                                        f"— 유리는 보통 3~15 다. 산포 피팅을 다시 볼 것"))
+            if sig_si and blk.get("failure_probability", 0.0) > 0.01:
+                warn.append(item("W130", field="weibull.failure_probability",
+                                 detail=f"이 응력의 파괴확률이 "
+                                        f"{blk['failure_probability'] * 100:.3g}% 다 — 취성 재료는 "
+                                        f"평균강도가 아니라 **허용 파괴확률**로 설계한다"))
+    elif weibull is not None:
+        warn.append(item("W120", field="weibull",
+                         detail='weibull 은 {"m", "sigma_0", "volume"?, "volume_0"?} 객체여야 합니다'))
+
+    # ── 느린 균열성장 (응력부식) ───────────────────────────────────────────
+    if isinstance(slow_crack_growth, dict):
+        extra = set(slow_crack_growth) - set(SCG_KEYS)
+        if extra or not (_num_ok(slow_crack_growth.get("A")) and _num_ok(slow_crack_growth.get("n"))):
+            warn.append(item("W120", field="slow_crack_growth",
+                             detail=f'slow_crack_growth 는 {{{", ".join(SCG_KEYS)}}} 이고 A·n 이 '
+                                    f'양수여야 합니다 — 건너뛰었다'))
+        elif a_si is None:
+            warn.append(item("W120", field="flaw.a",
+                             detail="느린 균열성장은 초기 결함크기 flaw.a 가 있어야 적분한다"))
+        else:
+            a_coeff = float(slow_crack_growth["A"]) * tosi["length"]   # 길이/s
+            n_scg = float(slow_crack_growth["n"])
+            blk: dict = {"A": float(slow_crack_growth["A"]), "n": n_scg}
+            if sig_si is not None and sig_si > 0:
+                res = BR.scg_time_to_failure(a_coeff, n_scg, y_fac, sig_si, kic, a_si)
+                if res is not None:
+                    blk.update({
+                        "time_to_failure_s": res["time_to_failure"],
+                        "time_to_failure_days": res["time_to_failure"] / 86400.0,
+                        "critical_flaw_size": res["critical_flaw_size"] * f["z"],
+                        "branch": res["branch"],
+                        "definition": res.get("definition", res.get("reason")),
+                    })
+                    blk["growth_rate_now"] = (lambda v: v * f["z"] if v else None)(
+                        BR.scg_growth_rate(a_coeff, n_scg,
+                                           CT.stress_intensity(sig_si, a_si, y_fac), kic))
+            dur = slow_crack_growth.get("duration_s")
+            if _num_ok(dur):
+                deg = BR.scg_strength_degradation(a_coeff, n_scg, y_fac, kic, a_si, float(dur))
+                if deg is not None:
+                    blk["allowable_for_duration"] = {
+                        "duration_s": float(dur),
+                        "duration_days": float(dur) / 86400.0,
+                        "allowable_stress": deg["allowable_stress"] * f["modulus"],
+                        "instantaneous_strength": deg["instantaneous_strength"] * f["modulus"],
+                        "knockdown": (deg["instantaneous_strength"] / deg["allowable_stress"]
+                                      if deg["allowable_stress"] > 0 else None),
+                        "definition": deg["definition"],
+                    }
+                    # **지배 모드 교차 게이트.** 즉시 여유가 넉넉해도 응력부식으로 수명
+                    # 안에 깨지는 일이 흔하다 — 취성 재료에서 이것이 진짜 지배 모드다.
+                    if sig_si is not None and sig_si > deg["allowable_stress"]:
+                        blk["allowable_for_duration"]["governing"] = "static_fatigue"
+                        warn.append(item(
+                            "W130", field="slow_crack_growth.allowable_for_duration",
+                            detail=f"**즉시 파괴는 안전한데 응력부식으로 수명 안에 깨진다.** "
+                                   f"작용응력 {float(applied_stress):.4g} 가 "
+                                   f"{float(dur) / 86400.0:.3g}일 허용응력 "
+                                   f"{deg['allowable_stress'] * f['modulus']:.4g} 를 넘었다"
+                                   + (f"(즉시 여유는 "
+                                      f"{deg['instantaneous_strength'] / sig_si:.3g} 로 "
+                                      f"넉넉해 보인다)" if sig_si > 0 else "")
+                                   + f". 취성 재료의 지배 모드는 보통 이쪽이다 — 즉시강도 "
+                                     f"여유만으로 안전을 보고하지 말 것"))
+                    elif sig_si is not None:
+                        blk["allowable_for_duration"]["governing"] = "instantaneous"
+            data["slow_crack_growth"] = blk
+            lo_n, hi_n = BR.SCG_N_TYPICAL
+            if not (lo_n <= n_scg <= hi_n):
+                warn.append(item("W130", field="slow_crack_growth.n",
+                                 detail=f"성장지수 n = {n_scg:.3g} 가 통상 범위({lo_n}~{hi_n}) 밖이다 "
+                                        f"— 유리·세라믹은 보통 15~40 이고 n 이 작을수록 응력부식이 "
+                                        f"심하다. t_f 가 n 에 **지수적으로** 민감하니 실측값을 쓸 것"))
+            warn.append(item("W120", field="slow_crack_growth",
+                             detail="A·n 은 재료·환경(습도·온도·pH) 실측 피팅 상수다 — 같은 유리도 "
+                                    "습도에 따라 자릿수가 달라진다. 문헌 대표값으로 수명을 "
+                                    "약속하지 말 것"))
+    elif slow_crack_growth is not None:
+        warn.append(item("W120", field="slow_crack_growth",
+                         detail='slow_crack_growth 는 {"A", "n", "duration_s"?} 객체여야 합니다'))
+
+    hash_payload = {"laminate": payload, "ply": ply, "fracture": fracture,
+                    "applied_stress": applied_stress, "flaw": flaw,
+                    "weibull": weibull, "slow_crack_growth": slow_crack_growth}
+    if ENV.contains_nan_inf(data):
+        return ENV.build(data=None, errors=[item("E403", field="data")], warnings=warn,
+                         payload=hash_payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    return ENV.build(data=data, errors=[], warnings=warn, payload=hash_payload,
+                     unit_system=si.unit_system,
+                     assumptions_extra=[
+                         "등방 취성 재료의 선형탄성 파괴 — 섬유 복합재 층내 파괴에는 쓰지 않는다",
+                         "단일 지배 결함 가정. 실제 유리는 결함 분포라 Weibull 로 함께 본다",
+                         "응력은 일정하다고 본다 — 변동하중은 적분이 달라진다",
+                         "σ 는 recover_ply_stresses·solve_prescribed_curvature 에서 받는다 "
+                         "(굽힘반경에서 손으로 계산하지 말 것)",
+                         *_source_assumptions(si),
+                     ], include_debug=include_debug, t0=t0)

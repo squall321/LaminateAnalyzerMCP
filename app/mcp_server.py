@@ -194,6 +194,27 @@ _A_CT_FRACTURE = ('파괴인성 객체 {"K_Ic": 양수} — 단위는 SI 면 Pa�
 _A_CT_HARDENING = ('소성 경화 객체 {"n": 양수, "I_n"?, "alpha"?, "eps_0"?} — n 은 Ramberg–Osgood '
                    '경화지수다. HRR 의 반지름 의존 r^(−1/(n+1)) 은 n 만으로 정확하고, 절대 응력은 '
                    'I_n(수치로 구한 고유값, **문헌 표에서 와야 한다**)이 있어야 나온다.')
+# ── §20.2 취성 파괴 ───────────────────────────────────────────────────────────
+_A_BR_PLY = ("취성 층의 0 기반 색인 — **등방이어야 한다**(유리·세라믹·수지). 섬유 복합재 "
+             "층내 파괴는 §20.3 이다.")
+_A_BR_FRACTURE = ('파괴인성 객체 {"K_Ic": 양수} (필수) — SI 면 Pa√m, SI_mm 면 MPa√mm 다. '
+                  'UTG·소다석회 유리는 0.7~0.8 MPa√m 규모다.')
+_A_BR_STRESS = ("균열면을 여는 인장응력(응력 단위) — 주면 임계 결함크기 a_c 를 낸다. "
+                "**굽힘반경에서 손으로 계산하지 말고** solve_prescribed_curvature 의 "
+                "굽힘응력이나 recover_ply_stresses 의 그 ply σ 를 그대로 넣는다. "
+                "applied_stress 와 flaw 중 적어도 하나는 있어야 한다.")
+_A_BR_FLAW = (f'초기 결함 객체 {{{", ".join(_alts([k]) for k in PIPE.FLAW_KEYS)}}} — a 는 결함 '
+              f'크기(길이 단위), geometry 는 형상(기본 "edge_crack_infinite" — 유리 '
+              f'가장자리 결함), width·Y 는 유한폭·직접 지정용이다. 주면 임계 응력 σ_c 와 '
+              f'여유를 낸다.')
+_A_BR_WEIBULL = ('Weibull 산포 객체 {"m", "sigma_0", "volume"?, "volume_0"?} — m 은 형상모수'
+                 '(유리 3~15), sigma_0 은 특성강도(응력 단위, P_f = 1−1/e 인 응력)다. '
+                 'volume·volume_0 은 **비로만 쓰이므로 단위가 지워진다**. 취성 재료는 평균강도가 '
+                 '아니라 허용 파괴확률로 설계하므로 이것을 주는 쪽이 낫다.')
+_A_BR_SCG = ('느린 균열성장(응력부식) 객체 {"A", "n", "duration_s"?} — da/dt = A(K_I/K_Ic)^n 의 '
+             'A(길이/s)와 n(유리 15~40)이고, duration_s 를 주면 그 시간을 버티는 허용응력을 '
+             '역산한다. **A·n 은 습도·온도에 따라 자릿수가 달라지는 실측 피팅 상수다** — '
+             '문헌 대표값으로 수명을 약속하지 말 것.')
 
 def _guarded(fn, payload, **kwargs) -> dict:
     """모든 Tool의 공통 방어선 — 예외를 E501 envelope로 표준화 (stack trace 비노출, §11)."""
@@ -991,6 +1012,33 @@ def assess_crack_tip_field(
     return _guarded(PIPE.run_crack_tip, laminate, ply=ply, crack=crack,
                     applied_stress=applied_stress, applied_shear=applied_shear,
                     evaluate_at=evaluate_at, fracture=fracture, hardening=hardening)
+
+
+@mcp.tool()
+def assess_brittle_fracture(
+    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    ply: Annotated[int, Field(description=_A_BR_PLY)],
+    fracture: Annotated[dict, Field(description=_A_BR_FRACTURE)],
+    applied_stress: Annotated[float | None, Field(description=_A_BR_STRESS)] = None,
+    flaw: Annotated[dict | None, Field(description=_A_BR_FLAW)] = None,
+    weibull: Annotated[dict | None, Field(description=_A_BR_WEIBULL)] = None,
+    slow_crack_growth: Annotated[dict | None, Field(description=_A_BR_SCG)] = None,
+) -> dict:
+    """**취성 파괴** — 폴더블 UTG 의 실제 지배 파손이다. 강도는 하나의 값이 아니다.
+
+    셋을 함께 답한다. ① **임계 결함크기** a_c = (1/π)(K_Ic/Yσ)² — 이보다 큰 결함은 그
+    응력에서 즉시 자란다. 역으로 결함을 주면 임계 응력 σ_c 를 낸다(둘은 정확히 역함수다).
+    ② **Weibull 산포** P_f = 1−exp[−(σ/σ₀)^m(V/V₀)] — 허용 파괴확률에 대응하는 강도와
+    체적 효과(큰 것이 약하다)를 낸다. ③ **느린 균열성장** da/dt = A(K_I/K_Ic)^n 을 적분한
+    파괴까지의 시간과, 정해진 수명을 버티는 허용응력.
+    **a_c 는 응력의 제곱으로 변한다** — 굽힘반경을 절반으로 줄이면 허용 결함은 1/4 이 된다.
+    실측 규모: UTG 30µm·K_Ic 0.75 MPa√m 에서 R=1mm 면 a_c = 114 nm, R=3mm 면 1.03 µm 다.
+    응력부식은 10년 허용응력을 즉시강도의 1/2.9 로 깎는다(n=16 기준).
+    등방 전용이다 — σ 는 solve_prescribed_curvature 에서 받는다.
+    """
+    return _guarded(PIPE.run_brittle_fracture, laminate, ply=ply, fracture=fracture,
+                    applied_stress=applied_stress, flaw=flaw, weibull=weibull,
+                    slow_crack_growth=slow_crack_growth)
 
 @mcp.tool()
 def get_server_info() -> dict:

@@ -182,7 +182,9 @@
       K=Yσ√(πa) · Williams(K-장+T-응력) · 소성역 셋(Irwin·보정역·Dugdale) · CTOD ·
       J=K²/E′ · HRR 반지름 의존 · ASTM E399 · r_p/B 구속 · r_p/a 영역
       등방 전용 게이트, I_n 미제공 시 절대 진폭 안 냄. 시험 29개.
-- [ ] 2단계 — 취성 파괴 (K_Ic·임계 결함크기·Weibull·느린 균열성장)
+- [x] **2단계 — 취성 파괴** (`app/solver/brittle.py`, `assess_brittle_fracture`)
+      a_c=(1/π)(K_Ic/Yσ)² · σ_c 역함수 · Weibull P_f·체적효과 · SCG 적분(n=2 로그 가지) ·
+      수명 허용응력 역산 · **정적 피로 교차 게이트**. 시험 45개.
 - [ ] 3단계 — 복합재/계면 (혼합모드 분해·Dundurs β 진동 특이성·직교이방 선단·R-곡선)
 - [ ] 4단계 — B등급 분리 보고 (Paris da/dN·ΔK_th·러프니스 지표)
 - [ ] 푸시·배포 (포털의 Drive 올리기 알림 대기 — 푸시가 SIF 재빌드를 부른다)

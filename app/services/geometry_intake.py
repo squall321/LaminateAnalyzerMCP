@@ -103,8 +103,10 @@ def normalize_panel(block: dict, override: dict | None,
                 "aspect_ratio_known": False, "equivalent_side": side,
                 "load_axis": "irrelevant_square", "fill": fill,
                 "long_side_seen": (float(raw["L1"]) if _num(raw.get("L1")) else None),
-                "note": ("직사각을 재지 못해 등가 정사각으로 받았다 — L1 은 긴 변이지 "
-                         "√면적이 아니므로 쓰지 않았다")}
+                "note": ("StepForge 가 넓이는 쟀지만 넓이 최소 직사각형을 못 재서 등가 "
+                         "정사각으로 받았다(까닭은 notes 에 있다)"
+                         + (" — 함께 온 L1 은 긴 변이지 √면적이 아니라 쓰지 않았다"
+                            if _num(raw.get("L1")) else ""))}
     if "L1" in raw:
         side = float(raw["L1"])
         return {"panel": {"Lx": side, "Ly": side}, "source": "equivalent_square_legacy",
@@ -212,6 +214,19 @@ def build(stackup: dict, materials: dict | None = None,
                           stackup.get("outline") if isinstance(stackup, dict) else None)
     out["panel_resolution"] = pan
     out["panel"] = pan["panel"]
+
+    # StepForge 가 남긴 까닭을 **그대로 올린다.** 꼴 ②(넓이는 쟀지만 직사각을 못 쟀다)의
+    # 까닭이 여기 있고, 층별 외곽이 크게 다르다는 알림도 여기 온다. 내 관찰과 구분해 붙인다.
+    if isinstance(stackup, dict):
+        for src_key in ("notes",):
+            for n in stackup.get(src_key) or []:
+                if isinstance(n, str) and n.strip():
+                    out["notes"].append(f"[StepForge] {n}")
+        ol = stackup.get("outline")
+        if isinstance(ol, dict):
+            for n in ol.get("notes") or []:
+                if isinstance(n, str) and n.strip():
+                    out["notes"].append(f"[StepForge outline] {n}")
 
     tc = stackup.get("thickness_check") if isinstance(stackup, dict) else None
     if isinstance(tc, dict):

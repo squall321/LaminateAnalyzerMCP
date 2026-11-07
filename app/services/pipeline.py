@@ -5584,16 +5584,21 @@ def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=N
     # ── 종횡비 상실 — 오차 방향이 도구마다 반대라 '보수적' 이라 적지 않는다 ──
     pr = res.get("panel_resolution") or {}
     if pr.get("source") in ("equivalent_square", "equivalent_square_legacy"):
+        how = ('panel 을 {"L1": √외곽면적} 하나로만 내서(옛 꼴)'
+               if pr.get("source") == "equivalent_square_legacy" else
+               '넓이 최소 직사각형을 못 재서 equivalent_square 만 내서')
         warn.append(item("W130", field="panel",
-                         detail=f"StepForge 가 panel 을 {{\"L1\": √외곽면적}} = "
-                                f"{pr.get('equivalent_side')} 로만 내서 **종횡비를 잃었다**. "
+                         detail=f"StepForge 가 {how} = "
+                                f"{pr.get('equivalent_side')} → **종횡비를 잃었다**. "
                                 f"등가 정사각으로 받았고 오차 **방향이 도구마다 반대다** — "
                                 f"좌굴은 N_cr 을 낮게 봐 보수적이지만(실측 면적 고정 비교에서 "
                                 f"18.6배), 순응층 게이트는 스팬을 크게 봐 CLT 과대비를 작게 "
                                 f"내 **비보수다**(실측 5.82배 과대평가가 경고 없음으로 바뀜). "
                                 f"실제 외곽 치수를 알면 panel={{\"Lx\",\"Ly\"}} 로 직접 줄 것"
-                                + (f". (옛 판 모양이다 — StepForge 새 판은 L1·L2 쌍을 낸다)"
-                                   if pr.get("source") == "equivalent_square_legacy" else "")
+                                + (f". (옛 꼴이다 — StepForge 새 꼴은 다 재면 L1·L2 쌍과 "
+                                   f"equivalent_square 를 함께 낸다)"
+                                   if pr.get("source") == "equivalent_square_legacy" else
+                                   f". 까닭은 geometry_notes 에 있다")
                                 + (f". 직사각을 재지 못해 긴 변 {pr['long_side_seen']} 는 "
                                    f"쓰지 않고 등가 정사각을 썼다"
                                    if pr.get("long_side_seen") else "")))

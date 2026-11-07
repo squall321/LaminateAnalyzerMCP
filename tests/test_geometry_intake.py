@@ -441,7 +441,7 @@ def test_legacy_l1_alone_is_read_as_equivalent_square():
     pr = env["data"]["panel_resolution"]
     assert pr["source"] == "equivalent_square_legacy"
     assert env["data"]["panel"] == {"Lx": 69.5, "Ly": 69.5}
-    assert any("옛 판 모양이다" in w["message"] for w in env["warnings"])
+    assert any("옛 꼴" in w["message"] for w in env["warnings"])
 
 
 def test_new_shape_pair_wins_over_equivalent_square():
@@ -484,3 +484,88 @@ def test_misreading_l1_would_have_been_an_order_of_magnitude():
     area_good = good["Lx"] * good["Ly"]
     area_bad = 300.0 * 300.0
     assert area_bad / area_good > 15.0
+
+
+# ── StepForge 가 못 박은 세 꼴 (2026-11-07 합의) ────────────────────────────
+# ① 외곽 없음 → panel: null
+# ② 넓이는 쟀고 직사각은 못 쟀다 → {"equivalent_square"} 만 (L1·L2 를 아예 뺀다)
+# ③ 다 쟀다 → {"L1","L2","equivalent_square"}
+# 그래서 L1 이 있으면 늘 L2 도 있다 — 「L1 + eq」 는 그쪽에서 안 나온다(옛 꼴 방어로만 남는다)
+
+def test_shape_1_null_panel():
+    env = srv.build_laminate_from_geometry(_panel_raw(None), materials={"AL6061": AL})
+    assert env["data"]["panel"] is None
+    assert env["data"]["panel_resolution"]["source"] == "absent"
+
+
+def test_shape_2_equivalent_square_only():
+    """L1·L2 가 아예 없다 — 그래도 등가 정사각으로 돌고 까닭을 올린다."""
+    s = _panel_raw({"equivalent_square": 69.5})
+    s["notes"] = ["단면 면의 경계 점을 못 얻어 넓이 최소 직사각형을 재지 못했다"]
+    env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL})
+    pr = env["data"]["panel_resolution"]
+    assert pr["source"] == "equivalent_square"
+    assert pr["long_side_seen"] is None
+    assert env["data"]["panel"] == {"Lx": 69.5, "Ly": 69.5}
+    # 문구가 꼴에 맞는다 — L1 이 없는데 L1 을 말하면 안 된다
+    msg = next(w["message"] for w in env["warnings"] if "종횡비" in w["message"])
+    assert "equivalent_square 만" in msg
+    assert '{"L1": √외곽면적}' not in msg
+
+
+def test_shape_3_full_pair():
+    env = srv.build_laminate_from_geometry(
+        _panel_raw({"L1": 300.0, "L2": 16.1, "equivalent_square": 69.5}),
+        materials={"AL6061": AL}, load_axis="L1")
+    pr = env["data"]["panel_resolution"]
+    assert pr["source"] == "stepforge_L1_L2"
+    assert env["data"]["panel"] == {"Lx": 300.0, "Ly": 16.1}
+    assert not any("종횡비" in w["message"] for w in env["warnings"])
+
+
+def test_legacy_shape_says_it_is_legacy():
+    env = srv.build_laminate_from_geometry(_panel_raw({"L1": 69.5}),
+                                           materials={"AL6061": AL})
+    msg = next(w["message"] for w in env["warnings"] if "종횡비" in w["message"])
+    assert "옛 꼴" in msg
+
+
+# ── StepForge 의 notes 를 실제로 올린다 (지난 메시지에서 내가 틀리게 말한 자리) ──
+
+def test_stepforge_notes_are_surfaced():
+    """꼴 ② 의 **까닭**이 notes 에 온다 — 그걸 올리지 않으면 왜 근사인지 알 수 없다."""
+    s = _panel_raw({"equivalent_square": 69.5})
+    s["notes"] = ["단면 경계 점을 못 얻었다"]
+    env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL})
+    notes = env["data"]["geometry_notes"]
+    assert any("[StepForge]" in n and "단면 경계 점" in n for n in notes)
+    assert any("[StepForge]" in w["message"] for w in env["warnings"])
+
+
+def test_outline_notes_are_surfaced_separately():
+    s = _panel_raw({"L1": 70.0, "L2": 69.0, "equivalent_square": 69.5})
+    s["outline"] = {"area": 4830.0, "L1": 70.0, "L2": 69.0,
+                    "notes": ["층마다 외곽이 크게 다르다 — 가운데 단면으로 쟀다"]}
+    env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL}, load_axis="L1")
+    assert any("[StepForge outline]" in n and "층마다 외곽" in n
+               for n in env["data"]["geometry_notes"])
+
+
+def test_my_own_notes_are_distinguishable_from_theirs():
+    """내 관찰과 그쪽 까닭이 섞이면 누가 말한 것인지 알 수 없다."""
+    s = _panel_raw({"L1": 70.0, "L2": 69.0, "equivalent_square": 69.5})
+    s["notes"] = ["그쪽 까닭"]
+    s["thickness_check"] = {"sum_layers": 3.0, "bbox_along_axis": 4.0, "agree": False}
+    env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL}, load_axis="L1")
+    notes = env["data"]["geometry_notes"]
+    theirs = [n for n in notes if n.startswith("[StepForge")]
+    mine = [n for n in notes if not n.startswith("[StepForge")]
+    assert theirs and mine
+    assert any("맞지 않는다" in n for n in mine)
+
+
+def test_empty_notes_add_nothing():
+    s = _panel_raw({"L1": 70.0, "L2": 69.0, "equivalent_square": 69.5})
+    s["notes"] = []
+    env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL}, load_axis="L1")
+    assert not any(n.startswith("[StepForge") for n in env["data"]["geometry_notes"])

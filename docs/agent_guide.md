@@ -518,3 +518,22 @@ R1 이 이 길이다). 이때 `slow_crack_growth` 의 정적 피로 게이트를
 
 **순압축이면 두 경로가 같은 값을 준다**(상대차 0) — 교차 확인에 쓸 수 있다.
 
+## 26. 전단이 섞이면 게이트도 전단으로 푼다 (v0.25.0)
+
+`recover_ply_stresses`·`compute_thermal_response` 의 좌굴 교차 확인이 **전단까지 간다.**
+`governing_mode.buckling.method` 가 `ritz_multi_term` 이면 §22 경로로 푼 것이다.
+
+**읽는 순서는 그대로다** — `governing_mode` 가 `buckling` 이면 강도 판정만 보고하면 안 된다.
+실측 [±45] 0.5mm 150×150 에 Nxy = 20 N/mm 를 걸면 강도 여유 **7.82배**인데 전단 좌굴 여유가
+**0.0867배**다(90배 모순). 축이 둘 다 인장이어도 Nxy 가 만든 주응력은 압축이라 좌굴한다.
+
+**전단 섞인 좌굴 블록에서 더 볼 것**
+- `driven_by: "shear"` → 축 성분은 압축이 아니고 전단만으로 좌굴한다
+- `multiplier_shear_reversed` → 전단 부호를 뒤집은 값. 갈리면 W130 이 뜬다
+- `converged: false` → Ritz 가 아직 수렴 안 했다. 상계라 참 여유는 더 작다(비보수)
+- `shear_flexibility_applied` → 1/(1+R_s) 를 보수 쪽으로만 걸었다. 전단 FSDT 해는 아직 없다
+
+**열 구속에서는** `restrained_buckling.with_shear` 와 `governing_load_factor` 를 본다.
+축 성분만 본 `load_factor_to_buckling` 은 전단을 뺀 값이라 비보수다 — 실측 1.35배.
+축이 둘 다 인장이면 블록 전체가 `method: ritz_multi_term` 이고 `delta_T_critical` 이 함께 온다.
+

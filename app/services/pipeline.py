@@ -655,23 +655,51 @@ def run_thermal(payload, delta_t=None, panel=None, delta_c=None,
     nrx, nry, nrxy = float(n_restr[0]), float(n_restr[1]), float(n_restr[2])
     # 축 성분이 둘 다 인장이어도 Nxy 가 크면 주응력은 압축이다 — 전에는 이 경우
     # restrained_buckling 도 경고도 전혀 안 나갔다(적대 검증 PC2-02).
-    if panel is not None and nrx >= 0.0 and nry >= 0.0:
+    if panel is not None and nrx >= 0.0 and nry >= 0.0 and lx_si is not None:
         scale_r = max(abs(nrx), abs(nry), abs(nrxy))
         if scale_r > 0.0:
             n_min_r = 0.5 * (nrx + nry) - math.hypot(0.5 * (nrx - nry), nrxy)
             if n_min_r < -1e-9 * scale_r:
-                warnings.append(item("W130", field="thermal_loads",
-                                     detail=f"면내를 구속하면 축 반력은 둘 다 인장이지만 **전단 "
-                                            f"반력 Nxy 가 만든 주응력이 압축이다**"
-                                            f"(최소 주력 {n_min_r * f['A']:.4g}). 이 서버는 전단 "
-                                            f"좌굴을 풀지 못해 판정에서 빠져 있다 — 비평형 적층의 "
-                                            f"열 좌굴은 외부 해석으로 확인할 것"))
+                # §22 이전에는 "이 서버는 전단 좌굴을 풀지 못해 판정에서 빠져 있다" 고
+                # 말하고 끝냈다. 이제 푼다 — 구속 반력 집합을 그대로 Ritz 에 넘긴다.
+                d_r, _ap, _hh, _kk = _bending_stiffness_for_navier(si, warnings)
+                _compliant_core_gate(si, min(lx_si, ly_si), warnings, "짧은 변")
+                out_r = _ritz_shear_block(si, d_r, -nrx, -nry, -nrxy, lx_si, ly_si,
+                                          warnings, "restrained_buckling")
+                if out_r is not None:
+                    lam_r, blk_r = out_r
+                    blk_r.update({
+                        "restrained_Nx": nrx * f["A"], "restrained_Ny": nry * f["A"],
+                        "restrained_Nxy": nrxy * f["A"],
+                        "load_factor_to_buckling": lam_r,
+                        "definition": ("면내 **완전 구속** 극단. 축 반력은 둘 다 인장이지만 전단 "
+                                       "반력이 만든 주응력이 압축이라 좌굴한다 — 구속 반력 집합을 "
+                                       "다항 Ritz(§22)에 그대로 넘겨 푼 배수다. 1 보다 작으면 이 "
+                                       "ΔT/ΔC 에서 이미 좌굴한다"),
+                    })
+                    if dT != 0.0 and dC == 0.0:
+                        blk_r["delta_T_critical"] = abs(dT) * lam_r
+                    data["restrained_buckling"] = blk_r
+                    warnings.append(item("W130", field="thermal_loads",
+                                         detail=f"면내를 구속하면 축 반력은 둘 다 인장이지만 **전단 "
+                                                f"반력 Nxy 가 만든 주응력이 압축이다**"
+                                                f"(최소 주력 {n_min_r * f['A']:.4g}) — 전단 좌굴로 "
+                                                f"풀었다(restrained_buckling, 배수 {lam_r:.3g})"))
+                else:
+                    warnings.append(item("W130", field="thermal_loads",
+                                         detail=f"면내를 구속하면 축 반력은 둘 다 인장이지만 **전단 "
+                                                f"반력 Nxy 가 만든 주응력이 압축이다**"
+                                                f"(최소 주력 {n_min_r * f['A']:.4g}). 이 하중 집합에서 "
+                                                f"Ritz 고유값을 찾지 못해 판정에서 빠져 있다"))
     # **y축만 압축인 경우도 푼다.** 전에는 x축 압축만 검사해 [90] 계열 적층·이방 CTE 에서
     # 완전히 침묵했다(적대 검증 GATE-03). x↔y 를 바꾸면 D11↔D22·a↔b 만 바뀐다.
     swap_xy = nrx >= 0.0 > nry
     if panel is not None and (nrx < 0.0 or nry < 0.0):
         from app.solver import plate_navier as NAV
         d_use, _appl, _hh, _kk = _bending_stiffness_for_navier(si, warnings)
+        # swap_xy 는 아래에서 d_use 를 **전치**한다(Navier 는 D11↔D22 만 바꿔도 된다).
+        # Ritz 는 lx·ly 와 하중을 그대로 받으므로 **전치 전** D 를 써야 한다.
+        d_ritz = d_use
         if swap_xy:
             d_use = np.array(d_use, dtype=float).copy()
             d_use[0, 0], d_use[1, 1] = d_use[1, 1], d_use[0, 0]
@@ -725,10 +753,29 @@ def run_thermal(payload, delta_t=None, panel=None, delta_c=None,
                                      detail=f"면내 완전 구속 시 좌굴 여유가 {factor:.3g} 배로 얇다 — "
                                             f"구속 조건을 확인할 것"))
             if abs(float(n_restr[2])) > 1e-9 * max(abs(nrx), abs(nry), 1e-300):
-                warnings.append(item("W130", field="restrained_buckling",
-                                     detail="열 구속 반력에 면내 전단 Nxy 성분이 있다(비대칭·비평형 "
-                                            "적층) — 이 서버는 전단 좌굴을 풀지 못해 판정에서 "
-                                            "빠져 있다. 실제 임계 ΔT 는 더 낮을 수 있다"))
+                # §22 이전에는 "전단 좌굴을 풀지 못해 판정에서 빠져 있다" 였다. 이제 전단까지
+                # 넣은 배수를 함께 내고 **둘 중 작은 쪽**을 지배로 가리킨다.
+                out_s = _ritz_shear_block(si, d_ritz, -nrx, -nry, -nrxy, lx_si, ly_si,
+                                          warnings, "restrained_buckling")
+                if out_s is not None:
+                    lam_s, blk_s = out_s
+                    blk["with_shear"] = {**blk_s, "load_factor_to_buckling": lam_s}
+                    blk["governing_load_factor"] = min(factor, lam_s)
+                    if dT != 0.0 and dC == 0.0:
+                        blk["delta_T_critical_with_shear"] = abs(dT) * lam_s
+                        blk["delta_T_critical_governing"] = abs(dT) * min(factor, lam_s)
+                    if lam_s < factor:
+                        warnings.append(item("W130", field="restrained_buckling",
+                                             detail=f"열 구속 반력에 면내 전단 Nxy 가 있고 **그것을 "
+                                                    f"넣으면 좌굴 여유가 {factor:.3g} → {lam_s:.3g} "
+                                                    f"배로 떨어진다**({factor / max(lam_s, 1e-300):.3g}배). "
+                                                    f"축 성분만 본 load_factor_to_buckling 은 그만큼 "
+                                                    f"비보수다 — governing_load_factor 를 쓸 것"))
+                else:
+                    warnings.append(item("W130", field="restrained_buckling",
+                                         detail="열 구속 반력에 면내 전단 Nxy 성분이 있는데 Ritz "
+                                                "고유값을 찾지 못해 축 성분만으로 판정했다 — 실제 "
+                                                "임계 ΔT 는 더 낮을 수 있다"))
 
     extra = [
         "자유변형 해석 가정: 선형 CTE/CME(온도·수분 무관 — Tg 이상 α 급변 미반영), 자유 경계·소변형",
@@ -2608,6 +2655,116 @@ def run_nonlinear_shear(payload, loads=None, include_debug: bool = False) -> dic
                      include_debug=include_debug, t0=t0)
 
 
+def _ritz_shear_block(si, d_use, nx_c, ny_c, nxy_c, lx, ly, warnings, field):
+    """전단 섞인 하중의 Ritz 좌굴 배수와 그 단서들 (§22). 두 자리에서 쓴다 —
+    강도 경로의 지배모드 게이트와 열 구속 반력 좌굴.
+
+    **인자는 압축 양수다**(`_c` 접미사). 이 서버의 `loads.N` 과 열 구속 반력은 역학 관례로
+    압축이 **음수**이므로 부르는 쪽에서 부호를 뒤집어 넘긴다 — 그러지 않으면 압축을 인장으로
+    읽어 고유값을 못 찾는다(실측으로 걸렸다. compute_buckling 의 load_ratio·applied_Nx·
+    loads 는 원래부터 압축 양수 규약이라 그 경로는 그대로다).
+
+    반환 (λ_eff, 블록) 또는 None. λ_eff 는 횡전단 유연성을 **보수 쪽으로** 접은 값이다.
+    """
+    nx, ny, nxy = nx_c, ny_c, nxy_c
+    from app.solver import plate_ritz as RITZ
+    res = RITZ.buckling_multiplier(d_use, lx, ly, nx, ny, nxy)
+    if res is None or res.get("positive") is None:
+        return None
+    lam_cpt = res["positive"]["multiplier"]
+    mode = res["positive"]["mode"]
+    blk = {
+        "method": "ritz_multi_term",
+        "multiplier": lam_cpt,
+        "mode": {"m": mode[0], "n": mode[1]},
+        "terms": res["terms"],
+        "convergence_gap": res["convergence_gap"],
+        "converged": res["converged"],
+        "bound": "upper",
+        # 압축 양수 규약이므로 축 성분이 둘 다 **압축이 아닐 때** 전단이 혼자 좌굴을 만든다
+        "driven_by": "shear" if (nx <= 0.0 and ny <= 0.0) else "mixed",
+        "boundary": "simply_supported",
+    }
+    flip = RITZ.buckling_multiplier(d_use, lx, ly, nx, ny, -nxy)
+    if flip is not None and flip.get("positive"):
+        blk["multiplier_shear_reversed"] = flip["positive"]["multiplier"]
+        lo = min(lam_cpt, blk["multiplier_shear_reversed"])
+        spread = max(lam_cpt, blk["multiplier_shear_reversed"]) / max(lo, 1e-300)
+        if spread > RITZ_SIGN_SPREAD_WARN:
+            warnings.append(item("W130", field=f"{field}.buckling",
+                                 detail=f"전단 **방향에 따라 좌굴 여유가 {spread:.3g}배 갈린다**"
+                                        f"(D16/D26 굽힘-비틀림 커플링) — 주어진 부호는 "
+                                        f"{lam_cpt:.3g} 배, 뒤집으면 "
+                                        f"{blk['multiplier_shear_reversed']:.3g} 배다. 하중 방향이 "
+                                        f"바뀔 수 있으면 작은 쪽으로 볼 것"))
+    lam_eff = lam_cpt
+    flex = _shear_flexibility(si, d_use, lx, ly, mode[0], mode[1], warnings, si.unit_system)
+    if flex and flex.get("buckling_factor") is not None:
+        lam_eff = lam_cpt * flex["buckling_factor"]
+        blk["multiplier"] = lam_eff
+        blk["multiplier_uncorrected"] = lam_cpt
+        blk["shear_flexibility_applied"] = True
+        blk["note_shear_flexibility"] = ("전단 좌굴의 FSDT 해는 넣지 않았다 — 압축 경로의 "
+                                         "1/(1+R_s) 인자를 임계 모드에서 걸어 **보수 쪽으로만** "
+                                         "쓴다. 크기는 지시적이다")
+    else:
+        blk["shear_flexibility_applied"] = False
+    if not res["converged"]:
+        warnings.append(item("W130", field=f"{field}.buckling",
+                             detail=f"전단 좌굴 값이 아직 수렴하지 않았다(항수를 늘릴 때 "
+                                    f"{100 * res['convergence_gap']:.2f}% 움직인다). Ritz 는 "
+                                    f"상계라 참 여유는 더 작다 — 그만큼 **비보수**다"))
+    if res["positive"].get("mode_at_basis_edge"):
+        warnings.append(item("W130", field=f"{field}.buckling",
+                             detail=f"지배 모드 {mode} 가 기저 끝({res['terms']})을 밀고 있다 — "
+                                    f"담지 못한 모드가 참 임계일 수 있다(비보수)"))
+    return lam_eff, blk
+
+
+def _shear_stability_gate(si, nx, ny, nxy, lx, ly, warnings, r_strength):
+    """전단이 섞인 하중의 지배모드 게이트 (§22 다항 Ritz).
+
+    **λ 가 곧 배수라 척도를 맞출 일이 없다** — 압축 경로는 `N_cr/|Nx|` 로 환산해야 했지만
+    Ritz 의 λ 는 "이 하중 집합을 λ 배 하면 좌굴한다" 이므로 Tsai-Wu R 과 처음부터 같은
+    물음에 답한다.
+
+    §22 이전에는 이 자리에서 "이 서버는 전단 좌굴을 풀지 못한다" 고 말했다. 순수 전단은
+    ±45° 주축에서 압축이라 얇은 판은 반드시 좌굴하는데, 강도 도구가 표준 진입점이라
+    전단 질문도 이 경로로 들어온다 — 그래서 답할 수 있게 된 지금 반드시 답해야 한다.
+    """
+    d_use, _appl, _h, _k = _bending_stiffness_for_navier(si, warnings)
+    # 압축 양수로 바꿔 넘긴다 — 이 경로의 n_si 는 압축이 음수다
+    out = _ritz_shear_block(si, d_use, -nx, -ny, -nxy, lx, ly, warnings, "governing_mode")
+    if out is None:
+        return None
+    lam_eff, blk = out
+    modes = {"buckling": lam_eff}
+    if r_strength is not None:
+        modes["strength"] = r_strength
+    name = min(modes, key=lambda k: modes[k])
+    gov = {
+        "governing_mode": name,
+        "margin": modes[name],
+        "margins": modes,
+        "buckling": blk,
+        "definition": ("같은 배수 척도로 정렬한다 — strength = Tsai-Wu R, buckling = 다항 Ritz 의 "
+                       "λ(하중 집합의 배수). 최솟값이 지배 모드다. 전단이 섞여 있어 압축 전용 "
+                       "폐형해 대신 §22 경로로 풀었다"),
+    }
+    if r_strength is not None and lam_eff < r_strength:
+        warnings.append(item("W130", field="governing_mode",
+                             detail=f"**좌굴이 지배한다** — 강도 여유 {r_strength:.3g} 배 vs 전단 "
+                                    f"좌굴 여유 {lam_eff:.3g} 배 "
+                                    f"({r_strength / max(lam_eff, 1e-300):.0f}배 차이). 순수 전단도 "
+                                    f"주축에서는 압축이라 얇은 판은 강도 여유가 충분해도 좌굴한다 — "
+                                    f"강도 판정만 보고하면 안 된다"))
+    warnings.append(item("W130", field="governing_mode.buckling",
+                         detail="전단 좌굴 여유는 4변 단순지지·고전 판이론 기준이고 Ritz 상계라 "
+                                "비보수다. compute_buckling(loads=…) 로 수렴과 부호를 직접 "
+                                "확인할 것 — 고정단 전단은 아직 풀지 못한다(E100)"))
+    return gov
+
+
 def _stability_gate(si, n_si, panel, warnings, r_strength=None, m_si=None):
     """압축 하중일 때 좌굴을 함께 보게 만드는 지배모드 게이트 (§19.6).
 
@@ -2638,18 +2795,17 @@ def _stability_gate(si, n_si, panel, warnings, r_strength=None, m_si=None):
     # 상대 문턱 — 수치 잔여(예: 변위 제어 체인의 N ≈ −7e-33)를 압축으로 오인하지 않는다
     if n_min >= -1e-9 * scale:
         return None
-    if abs(nxy) > 1e-9 * scale:
-        warnings.append(item("W130", field="loads.N",
-                             detail=f"면내 전단 Nxy 가 있다 — 주응력 기준으로 압축 성분이 존재한다"
-                                    f"(최소 주력 {n_min:.4g}). **이 서버는 전단 좌굴을 풀지 못한다**"
-                                    f"(compute_buckling 은 Nxy 미지원). 좌굴 순위는 Nx·Ny 성분만으로 "
-                                    f"낸 것이라 전단 좌굴을 놓칠 수 있다"))
+    has_shear = abs(nxy) > 1e-9 * scale
     if panel is None:
         warnings.append(item("W130", field="loads.N",
                              detail="면내 **압축**이 걸려 있는데 panel 이 없어 좌굴을 확인할 수 없다. "
                                     "얇은 판은 강도 여유가 충분해도 좌굴이 먼저 온다(실측 최대 410배 "
                                     "모순) — panel={\"Lx\",\"Ly\"} 를 주거나 compute_buckling 을 "
-                                    "반드시 함께 호출할 것"))
+                                    "반드시 함께 호출할 것"
+                                    + (f". 이 하중은 면내 전단 Nxy 가 만든 주응력 압축이다"
+                                       f"(최소 주력 {n_min:.4g}) — 전단 좌굴은 compute_buckling 의 "
+                                       f"loads={{\"Nx\",\"Ny\",\"Nxy\"}} 경로로 푼다(§22)"
+                                       if has_shear else "")))
         return None
     lx, ly = _panel_to_si(panel, si.unit_system)
     if lx is None:
@@ -2660,19 +2816,16 @@ def _stability_gate(si, n_si, panel, warnings, r_strength=None, m_si=None):
                                     "돌리지 못했다 — **강도 판정만으로 안전을 보고하지 말 것**. "
                                     "compute_buckling 은 같은 panel 에 E100 을 낸다"))
         return None
+    if has_shear:
+        # §22 이전에는 여기서 "이 서버는 전단 좌굴을 풀지 못한다" 고 말하고 돌아섰다.
+        # 이제 푼다 — 다항 Ritz 의 λ 는 하중 집합의 배수이므로 Tsai-Wu R 과 **같은 척도**다.
+        return _shear_stability_gate(si, nx, ny, nxy, lx, ly, warnings, r_strength)
     if nx >= 0.0:
-        if ny >= 0.0:
-            # 두 축 모두 인장인데 주응력만 압축 = **순수 전단 지배**다. "y방향만 압축"이라고
-            # 안내하면 실행 불가능한 지시가 된다(적대 검증 PC2-03).
-            warnings.append(item("W130", field="loads.N",
-                                 detail=f"Nx·Ny 가 둘 다 인장인데 Nxy 가 만든 주응력이 압축이다"
-                                        f"(최소 주력 {n_min:.4g}). **이 서버는 전단 좌굴을 풀지 "
-                                        f"못하므로 좌굴 판정 자체가 불가능하다** — 축을 바꿔도 "
-                                        f"소용없다. 전단 좌굴은 외부 해석으로 확인할 것"))
-        else:
-            warnings.append(item("W130", field="loads.N",
-                                 detail="y방향만 압축이다 — 이 게이트는 Nx 압축 기준이라 좌굴 순위를 "
-                                        "내지 않았다. 축을 바꿔 compute_buckling 을 직접 호출할 것"))
+        # 전단이 없으면 n_min = min(nx, ny) 이므로 여기 오는 것은 y 축만 압축인 경우뿐이다
+        # (둘 다 인장이면 위의 n_min 검사에서 이미 돌아섰다).
+        warnings.append(item("W130", field="loads.N",
+                             detail="y방향만 압축이다 — 이 게이트는 Nx 압축 기준이라 좌굴 순위를 "
+                                    "내지 않았다. 축을 바꿔 compute_buckling 을 직접 호출할 것"))
         return None
     d_use, _appl, _h, _k = _bending_stiffness_for_navier(si, warnings)
     ratio = ny / nx if nx != 0.0 else 0.0

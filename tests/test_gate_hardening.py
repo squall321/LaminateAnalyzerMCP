@@ -36,9 +36,20 @@ def test_valid_panel_still_runs_the_gate():
 # --- NC-02: 순수 전단도 압축이다(주응력) ---------------------------------------
 
 def test_pure_shear_is_not_silent():
+    """§22 이전에는 "이 서버는 전단 좌굴을 풀지 못한다" 고 말하고 돌아섰다 — 이제 푼다."""
     r = srv.recover_ply_stresses(_lam([45, -45, -45, 45]), loads={"N": [0.0, 0.0, 20.0]},
                                  panel=PANEL)
-    assert any("Nxy" in w["message"] and "주응력" in w["message"] for w in r["warnings"])
+    g = r["data"]["governing_mode"]
+    b = g["buckling"]
+    assert b["method"] == "ritz_multi_term"
+    assert b["driven_by"] == "shear"
+    # 순수 전단도 주축에서는 압축이라 얇은 판은 강도 여유가 충분해도 좌굴한다
+    assert g["governing_mode"] == "buckling"
+    assert g["margins"]["buckling"] < 1.0 < g["margins"]["strength"]
+    msgs = " ".join(w["message"] for w in r["warnings"])
+    assert "좌굴이 지배한다" in msgs
+    # 더 이상 "전단 좌굴을 풀지 못한다" 고 말하지 않는다 (고정단 전단을 못 푼다는 말은 참이다)
+    assert "전단 좌굴을 풀지 못" not in msgs and "외부 해석" not in msgs
 
 
 def test_pure_tension_stays_silent():
@@ -309,22 +320,84 @@ _UNBAL = {"unit_system": "SI_mm", "laminae": [
     {"material": _NEG_SHEAR, "angle_deg": a, "thickness": 0.125} for a in (30.0, 60.0, 60.0, 30.0)]}
 
 
-def test_thermal_shear_dominated_principal_compression_warns():
-    """축 반력은 둘 다 인장인데 Nxy 주응력이 압축인 경우 — 전에는 경고 0건이었다."""
+def test_thermal_shear_dominated_principal_compression_is_solved():
+    """축 반력은 둘 다 인장인데 Nxy 주응력이 압축인 경우(PC2-02).
+
+    전에는 경고 0건 → 경고만 → **이제 실제로 푼다**(§22). 구속 반력 집합을 그대로
+    다항 Ritz 에 넘기므로 ΔT_cr 까지 나온다.
+    """
     r = srv.compute_thermal_response(_UNBAL, delta_T=100.0, panel={"Lx": 300.0, "Ly": 300.0})
     nr = [-v for v in r["data"]["thermal_loads"]["N_thermal"]]
     assert nr[0] > 0 and nr[1] > 0 and abs(nr[2]) > 0
-    assert "restrained_buckling" not in r["data"]
-    assert any("주응력이 압축" in w["message"] for w in r["warnings"])
+    blk = r["data"]["restrained_buckling"]
+    assert blk["method"] == "ritz_multi_term"
+    assert blk["driven_by"] == "shear"
+    assert 0.0 < blk["load_factor_to_buckling"] < 1.0
+    assert blk["delta_T_critical"] == pytest.approx(100.0 * blk["load_factor_to_buckling"])
+    msgs = " ".join(w["message"] for w in r["warnings"])
+    assert "주응력이 압축" in msgs and "전단 좌굴로 풀었다" in msgs
+    assert "풀지 못" not in msgs and "외부 해석" not in msgs
+
+
+def test_thermal_axial_compression_with_shear_lowers_the_factor():
+    """축 압축 + 전단 반력 — 전에는 Nxy 를 판정에서 빼고 "풀지 못한다" 고 했다."""
+    pos = {"type": "orthotropic_2d", "E1": 181000.0, "E2": 10300.0, "G12": 7170.0,
+           "nu12": 0.28, "alpha1": 6.0e-6, "alpha2": 22.5e-6}
+    lam = {"unit_system": "SI_mm",
+           "laminae": [{"material": pos, "angle_deg": a, "thickness": 0.125}
+                       for a in (30.0, 60.0, 60.0, 30.0)]}
+    r = srv.compute_thermal_response(lam, delta_T=100.0, panel={"Lx": 250.0, "Ly": 180.0})
+    blk = r["data"]["restrained_buckling"]
+    axial = blk["load_factor_to_buckling"]
+    with_shear = blk["with_shear"]["load_factor_to_buckling"]
+    assert with_shear < axial                      # 전단을 넣으면 반드시 낮아진다
+    assert blk["governing_load_factor"] == pytest.approx(with_shear)
+    assert blk["delta_T_critical_governing"] == pytest.approx(100.0 * with_shear)
+    msgs = " ".join(w["message"] for w in r["warnings"])
+    assert "governing_load_factor 를 쓸 것" in msgs
+    assert "풀지 못" not in msgs
 
 
 def test_gate_does_not_claim_y_compression_when_both_are_tension():
-    """순수 전단 압축에 'y방향만 압축'이라 안내하면 실행 불가능한 지시가 된다."""
+    """순수 전단 압축에 'y방향만 압축'이라 안내하면 실행 불가능한 지시가 된다(PC2-03).
+
+    §22 이전에는 그 대신 "좌굴 판정 자체가 불가능하다" 고 했다 — 이제 푼다.
+    """
     lam = _lam([45, -45, -45, 45])
     r = srv.recover_ply_stresses(lam, loads={"N": [10.0, 10.0, 60.0]}, panel=PANEL)
     msgs = " ".join(w["message"] for w in r["warnings"])
     assert "y방향만 압축" not in msgs
-    assert "둘 다 인장" in msgs and "전단 좌굴을 풀지" in msgs
+    assert "불가능" not in msgs and "외부 해석" not in msgs
+    g = r["data"]["governing_mode"]
+    assert g["buckling"]["method"] == "ritz_multi_term"
+    assert g["governing_mode"] == "buckling"
+
+
+def test_ritz_gate_reduces_to_the_closed_form_when_shear_vanishes():
+    """**부호 규약을 지키는지 보는 시험이다.**
+
+    이 서버의 loads.N 은 압축이 음수인데 Ritz 커널은 압축 양수다. 뒤집지 않으면 압축을
+    인장으로 읽어 고유값을 못 찾거나 엉뚱한 값을 낸다 — 실제로 한 번 그렇게 틀렸다.
+    미세 전단을 섞으면 Ritz 경로로 가므로, 그 값이 폐형해 경로와 같아야 한다.
+    """
+    lam = _lam([0, 90, 90, 0])
+
+    def margin(nxy):
+        g = srv.recover_ply_stresses(lam, loads={"N": [-60.0, 0.0, nxy]},
+                                     panel=PANEL)["data"]["governing_mode"]
+        return g["buckling"].get("method"), g["margins"]["buckling"]
+
+    closed_method, closed = margin(0.0)
+    assert closed_method is None                            # 폐형해 경로
+    method, ritz = margin(1.0e-4)
+    assert method == "ritz_multi_term"                      # Ritz 경로
+    assert ritz == pytest.approx(closed, rel=1e-11)
+
+    # **차이가 Nxy² 로 줄어드는 것까지 본다** — 부호가 틀리거나 커플링 항이 깨지면
+    # 이 척도가 먼저 어긋난다(상호작용은 (Nxy/Nxy_cr)² 이다).
+    gaps = [abs(margin(s)[1] - closed) / closed for s in (1.0e-3, 1.0e-2, 1.0e-1)]
+    for coarse, fine in zip(gaps, gaps[1:]):
+        assert fine / coarse == pytest.approx(100.0, rel=0.2)
 
 
 # --- DIF-D1: 탈습 프로파일은 흡습의 여집합이다 --------------------------------

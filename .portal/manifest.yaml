@@ -1,7 +1,7 @@
 schema_version: 2
 id: laminate_analyzer_mcp
 name: Laminate Analyzer MCP
-version: 0.24.0
+version: 0.25.0
 owner: cae-automation
 status: beta
 app_type: web_app
@@ -64,6 +64,12 @@ description: |
     두 격자의 수렴 간격과 기저 끝 절단을 함께 보고한다. 전단은 부호가 있어 D16/D26 이
     있으면 ±Nxy 임계값이 갈린다(실제 ±45 탄소 판 실측 4.96배) — governing_multiplier 를
     쓸 것. SSSS 전용·고전 판이론(고정단 전단은 E100 으로 거절한다).
+  - 전단 게이트 §22.8: 전단이 섞이면 recover_ply_stresses·compute_thermal_response 의
+    좌굴 교차 확인도 다항 Ritz 로 푼다 — §22 이전에는 "이 서버는 전단 좌굴을 풀지
+    못한다"·"좌굴 판정 자체가 불가능하다" 고 말하던 세 자리다. 실측 [±45] 0.5mm
+    150×150 에 Nxy=20 N/mm 면 강도 여유 7.82배인데 전단 좌굴 0.0867배(90배 모순),
+    축이 둘 다 인장인 자리도 60배다. 열 구속은 전단을 넣으면 ΔT_cr 이 1.01 → 0.75 K
+    로 떨어진다(governing_load_factor).
   - 지배 파손모드 게이트: 압축 하중에 panel 을 주면 강도·좌굴 여유를 같은 척도로 정렬해
     governing_mode 를 알려준다(실측 410배 모순 봉쇄). 열해석은 N^T 를 노출하고 면내 구속 시
     좌굴 여유·ΔT_cr 을 함께 낸다. compute_buckling·compute_natural_frequencies 는

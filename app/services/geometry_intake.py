@@ -36,7 +36,14 @@ GEOMETRY_CANNOT_KNOW = {
     "material_properties": ("E·ν·강도·피로 — 형상에 없다. MaterialTwin "
                             "(mcp__materialtwin__get_material_properties)에서 받아 "
                             "materials 인자로 넣는다"),
+    "load_axis": ("압축 하중이 외곽의 어느 변을 따라 걸리나 — 형상에 없다. StepForge 의 "
+                  "L1 ≥ L2 는 **기하 순서**이고 이 서버의 {Lx, Ly} 는 **하중 순서**다"
+                  "(Nx 가 Lx 축을 따른다). 세장 판에서 뒤집으면 N_cr 이 실측 최대 4.0배 "
+                  "달라진다 — 순응층 게이트는 min(a,b) 라 영향이 없다"),
 }
+# 외곽 채움비(area ÷ L1·L2)가 이보다 낮으면 직사각 이상화가 약하다 — 이 서버의 판 해석은
+# 전부 직사각 a×b 가정이다(Navier·Ritz). 구멍·둥근 모서리·기형 외곽이면 떨어진다.
+FILL_WARN = 0.9
 # 층 사이 간극이 이 비율(층 두께 대비)을 넘으면 '붙어 있다' 고 보기 어렵다
 GAP_RATIO_WARN = 0.01
 
@@ -51,36 +58,57 @@ def _as_block(stackup: dict) -> dict | None:
     return blk if isinstance(blk, dict) else None
 
 
-def normalize_panel(block: dict, override: dict | None) -> dict:
+def _pair(long_side: float, short_side: float, load_axis: str | None) -> dict:
+    """(L1, L2) → {Lx, Ly}. **하중 축이 어느 변인지는 형상이 모른다.**
+
+    load_axis 가 "L2" 면 짧은 변을 Lx 로 둔다. 안 주면 L1 을 Lx 로 두고 경고한다 —
+    조용히 고르면 세장 판에서 N_cr 이 실측 최대 4.0배 틀린다.
+    """
+    if load_axis == "L2":
+        return {"panel": {"Lx": short_side, "Ly": long_side}, "load_axis": "L2"}
+    return {"panel": {"Lx": long_side, "Ly": short_side},
+            "load_axis": load_axis or "L1_assumed"}
+
+
+def normalize_panel(block: dict, override: dict | None,
+                    load_axis: str | None = None, outline: dict | None = None) -> dict:
     """panel 을 {Lx, Ly} 로 정규화한다. 무엇으로 정했는지와 무엇을 잃었는지 함께 낸다."""
+    fill = None
+    if isinstance(outline, dict) and isinstance(outline.get("fill"), (int, float)):
+        fill = float(outline["fill"])
     if isinstance(override, dict) and len(override) == 2:
         keys = set(override)
         if keys == {"Lx", "Ly"}:
             return {"panel": {"Lx": float(override["Lx"]), "Ly": float(override["Ly"])},
-                    "source": "explicit", "aspect_ratio_known": True}
+                    "source": "explicit", "aspect_ratio_known": True,
+                    "load_axis": "explicit", "fill": fill}
         if keys == {"L1", "L2"}:
-            return {"panel": {"Lx": float(override["L1"]), "Ly": float(override["L2"])},
-                    "source": "explicit_L1_L2", "aspect_ratio_known": True}
+            p = _pair(float(override["L1"]), float(override["L2"]), load_axis)
+            return {**p, "source": "explicit_L1_L2", "aspect_ratio_known": True,
+                    "fill": fill}
     raw = block.get("panel")
     if not isinstance(raw, dict):
         return {"panel": None, "source": "absent", "aspect_ratio_known": False,
                 "reason": "StepForge 가 panel 을 내지 않았다(외곽을 못 쟀거나 적층이 아니다)"}
     if {"L1", "L2"} <= set(raw):
-        return {"panel": {"Lx": float(raw["L1"]), "Ly": float(raw["L2"])},
-                "source": "stepforge_L1_L2", "aspect_ratio_known": True}
+        p = _pair(float(raw["L1"]), float(raw["L2"]), load_axis)
+        return {**p, "source": "stepforge_L1_L2", "aspect_ratio_known": True, "fill": fill}
     if "L1" in raw:
         side = float(raw["L1"])
         return {"panel": {"Lx": side, "Ly": side}, "source": "equivalent_square",
-                "aspect_ratio_known": False, "equivalent_side": side}
+                "aspect_ratio_known": False, "equivalent_side": side,
+                "load_axis": "irrelevant_square", "fill": fill}
     if {"Lx", "Ly"} <= set(raw):
         return {"panel": {"Lx": float(raw["Lx"]), "Ly": float(raw["Ly"])},
-                "source": "stepforge_Lx_Ly", "aspect_ratio_known": True}
+                "source": "stepforge_Lx_Ly", "aspect_ratio_known": True,
+                "load_axis": "as_given", "fill": fill}
     return {"panel": None, "source": "unrecognized", "aspect_ratio_known": False,
-            "reason": f"panel 키 {sorted(raw)} 를 알지 못한다"}
+            "reason": f"panel 키 {sorted(raw)} 를 알지 못한다", "fill": fill}
 
 
 def build(stackup: dict, materials: dict | None = None,
-          angles: list | None = None, panel: dict | None = None) -> dict:
+          angles: list | None = None, panel: dict | None = None,
+          load_axis: str | None = None) -> dict:
     """형상 출력 + 물성 + 적층각 → 검증된 laminate 페이로드.
 
     완성하지 못하면 `ready: false` 와 **무엇이 없고 어디서 받는지** 를 낸다 — 반쯤 채운
@@ -166,7 +194,8 @@ def build(stackup: dict, materials: dict | None = None,
             "where": "적층 스펙(도면·공정)에서 받아 angles=[...] 로 넣는다",
         })
 
-    pan = normalize_panel(block, panel)
+    pan = normalize_panel(block, panel, load_axis,
+                          stackup.get("outline") if isinstance(stackup, dict) else None)
     out["panel_resolution"] = pan
     out["panel"] = pan["panel"]
 

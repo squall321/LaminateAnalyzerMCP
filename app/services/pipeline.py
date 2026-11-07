@@ -5561,7 +5561,7 @@ def run_crack_growth(payload, ply, delta_stress, growth=None, cycle=None,
                          *_source_assumptions(si),
                      ], include_debug=include_debug, t0=t0)
 def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=None,
-                        include_debug: bool = False) -> dict:
+                        load_axis=None, include_debug: bool = False) -> dict:
     """StepForge 형상 출력 → 검증된 laminate (build_laminate_from_geometry, §21)."""
     from app.services import geometry_intake as GI
     t0 = time.perf_counter()
@@ -5571,7 +5571,14 @@ def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=N
                                       detail="stackup 은 StepForge stackup_profile 응답(또는 그 "
                                              "for_laminate_analysis 블록) 객체여야 합니다")],
                          warnings=[], payload={}, include_debug=include_debug, t0=t0)
-    res = GI.build(stackup, materials=materials, angles=angles, panel=panel)
+    if load_axis is not None and load_axis not in ("L1", "L2"):
+        return ENV.build(data=None,
+                         errors=[item("E100", field="load_axis",
+                                      detail='load_axis 는 "L1"|"L2" 여야 합니다 — 압축 하중이 '
+                                             '외곽의 어느 변을 따라 걸리나')],
+                         warnings=[], payload={}, include_debug=include_debug, t0=t0)
+    res = GI.build(stackup, materials=materials, angles=angles, panel=panel,
+                   load_axis=load_axis)
     warn: list = []
 
     # ── 종횡비 상실 — 오차 방향이 도구마다 반대라 '보수적' 이라 적지 않는다 ──
@@ -5585,6 +5592,25 @@ def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=N
                                 f"18.6배), 순응층 게이트는 스팬을 크게 봐 CLT 과대비를 작게 "
                                 f"내 **비보수다**(실측 5.82배 과대평가가 경고 없음으로 바뀜). "
                                 f"실제 외곽 치수를 알면 panel={{\"Lx\",\"Ly\"}} 로 직접 줄 것"))
+    # ── 하중 축 — L1 ≥ L2 는 기하 순서이고 {Lx, Ly} 는 하중 순서다 ──────────
+    if pr.get("load_axis") == "L1_assumed":
+        pp = pr.get("panel") or {}
+        ratio = (max(pp.values()) / min(pp.values())) if pp and min(pp.values()) > 0 else 1.0
+        warn.append(item("W130", field="load_axis",
+                         detail=f"압축 하중이 어느 변을 따라 걸리는지 안 줘서 **긴 변(L1)을 Lx 로 "
+                                f"뒀다**. StepForge 의 L1 ≥ L2 는 기하 순서이고 이 서버의 "
+                                f"{{Lx, Ly}} 는 하중 순서다(Nx 가 Lx 축을 따른다). 종횡비 "
+                                f"{ratio:.3g} 인 이 판에서 뒤집으면 N_cr 이 달라진다 — 실측으로 "
+                                f"세장 판은 최대 4.0배다(정사각에 가까우면 3% 안). 하중 방향을 "
+                                f"알면 load_axis=\"L1\"|\"L2\" 로 줄 것. 순응층 게이트는 "
+                                f"min(a,b) 라 영향이 없다"))
+    fill = pr.get("fill")
+    if isinstance(fill, (int, float)) and fill < GI.FILL_WARN:
+        warn.append(item("W130", field="panel",
+                         detail=f"외곽 채움비 fill = {fill:.3g} < {GI.FILL_WARN} — 외곽이 "
+                                f"직사각에서 멀다(구멍·둥근 모서리·기형). **이 서버의 판 해석은 "
+                                f"전부 직사각 a×b 가정이다**(Navier·Ritz) — 좌굴·진동수는 "
+                                f"그만큼 근사다"))
     elif pr.get("source") in ("absent", "unrecognized"):
         warn.append(item("W120", field="panel",
                          detail=f"panel 을 정하지 못했다({pr.get('reason')}) — 압축·좌굴·진동수 "
@@ -5602,6 +5628,7 @@ def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=N
         "laminate": res["laminate"],
         "panel": res.get("panel"),
         "panel_resolution": pr,
+        "load_axis": pr.get("load_axis"),
         "missing": res.get("missing", []),
         "geometry_notes": res.get("notes", []),
         **({"thickness_check": res["thickness_check"]} if "thickness_check" in res else {}),
@@ -5630,7 +5657,7 @@ def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=N
                                 f"반쯤 채운 입력으로 해석하면 조용히 틀린 답이 나온다"))
 
     hash_payload = {"stackup": stackup, "materials": materials, "angles": angles,
-                    "panel": panel, "bend": bend}
+                    "panel": panel, "bend": bend, "load_axis": load_axis}
     if ENV.contains_nan_inf(data):
         return ENV.build(data=None, errors=[item("E403", field="data")], warnings=warn,
                          payload=hash_payload, include_debug=include_debug, t0=t0)
@@ -5641,4 +5668,6 @@ def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=N
                          "MaterialTwin 에서 받아 materials 인자로 넣는다",
                          "StepForge 가 panel 을 등가 정사각(√면적)으로 내면 종횡비가 없다 — "
                          "오차 방향이 도구마다 반대이므로 실제 치수를 아는 쪽이 낫다",
+                         "L1 ≥ L2 는 기하 순서다. 하중이 어느 변을 따라 걸리는지는 형상이 "
+                         "모르므로 load_axis 로 받는다 — 안 주면 긴 변을 Lx 로 두고 경고한다",
                      ], include_debug=include_debug, t0=t0)

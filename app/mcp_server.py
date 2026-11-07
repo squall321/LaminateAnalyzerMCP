@@ -272,6 +272,11 @@ _A_GI_ANGLES = ("층 순서대로의 섬유 적층각 [deg] — **형상에는 �
 _A_GI_PANEL = ('실제 외곽 치수 {"Lx", "Ly"}(또는 {"L1","L2"}) — 알면 직접 준다. StepForge 가 '
                '지금 내는 것은 {"L1": √외곽면적} 뿐이라 **종횡비가 없고**, 그러면 오차 '
                '방향이 도구마다 반대다(좌굴은 보수적·순응층 게이트는 비보수).')
+_A_GI_LOADAXIS = ('압축 하중이 외곽의 어느 변을 따라 걸리나 — "L1"(긴 변) | "L2"(짧은 변). '
+                  'StepForge 의 L1 ≥ L2 는 **기하 순서**이고 이 서버의 {Lx, Ly} 는 '
+                  '**하중 순서**다(Nx 가 Lx 축을 따른다). 안 주면 긴 변을 Lx 로 두고 '
+                  '경고하는데, 세장 판에서 뒤집으면 N_cr 이 실측 최대 4.0배 달라진다. '
+                  '순응층 게이트는 min(a,b) 라 영향이 없다.')
 _A_GI_BEND = ("StepForge `bend_profile` 의 응답 — 주면 굽힘반경을 읽어 "
               "solve_prescribed_curvature 로 이어지는 체인을 안내한다. 굽힘이 여럿이면 "
               "**가장 작은 반경**을 고른다(거기가 응력이 가장 크다).")
@@ -1167,6 +1172,7 @@ def build_laminate_from_geometry(
     angles: Annotated[list | None, Field(description=_A_GI_ANGLES)] = None,
     panel: Annotated[dict | None, Field(description=_A_GI_PANEL)] = None,
     bend: Annotated[dict | None, Field(description=_A_GI_BEND)] = None,
+    load_axis: Annotated[str | None, Field(description=_A_GI_LOADAXIS)] = None,
 ) -> dict:
     """**StepForge 형상 → 이 서버의 laminate 입력.** 형상이 아는 것과 모르는 것을 가른다.
 
@@ -1183,7 +1189,7 @@ def build_laminate_from_geometry(
     비보수다(실측 5.82배 과대평가가 경고 없음으로 바뀐다). 실제 치수를 알면 `panel` 로 줄 것.
     """
     return _guarded(PIPE.run_geometry_intake, stackup, materials=materials,
-                    angles=angles, panel=panel, bend=bend)
+                    angles=angles, panel=panel, bend=bend, load_axis=load_axis)
 
 @mcp.tool()
 def get_server_info() -> dict:

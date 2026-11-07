@@ -196,7 +196,7 @@ def test_l1_l2_pair_is_used_when_stepforge_provides_it():
     import copy
     s = _named()
     s["for_laminate_analysis"]["panel"] = {"L1": 70.0, "L2": 69.0}
-    env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL})
+    env = srv.build_laminate_from_geometry(s, materials={"AL6061": AL}, load_axis="L1")
     pr = env["data"]["panel_resolution"]
     assert pr["source"] == "stepforge_L1_L2" and pr["aspect_ratio_known"] is True
     assert env["data"]["panel"] == {"Lx": 70.0, "Ly": 69.0}
@@ -313,5 +313,112 @@ def test_determinism():
 
 
 def test_geometry_cannot_know_is_documented():
-    """무엇을 형상이 모르는지 모듈이 한 자리에 적어 둔다."""
-    assert set(GI.GEOMETRY_CANNOT_KNOW) == {"angle_deg", "material_properties"}
+    """무엇을 형상이 모르는지 모듈이 한 자리에 적어 둔다.
+
+    셋이다 — 섬유각(공정 스펙) · 물성(MaterialTwin) · 하중 축(L1 ≥ L2 는 기하 순서일 뿐).
+    """
+    assert set(GI.GEOMETRY_CANNOT_KNOW) == {"angle_deg", "material_properties", "load_axis"}
+
+
+# ── 하중 축 — L1 ≥ L2 는 기하 순서, {Lx, Ly} 는 하중 순서 ────────────────────
+
+def _sized(l1=300.0, l2=16.1, fill=None):
+    import copy
+    s = _named()
+    s["for_laminate_analysis"]["panel"] = {"L1": l1, "L2": l2}
+    s["outline"] = {"area": l1 * l2 * (fill or 1.0), "c1": l1 / 2, "c2": l2 / 2,
+                    "axes": ["x", "y"], "L1": l1, "L2": l2,
+                    **({"fill": fill} if fill is not None else {})}
+    return s
+
+
+def test_load_axis_defaults_to_long_side_with_a_warning():
+    """조용히 고르면 안 된다 — 뒤집으면 세장 판에서 N_cr 이 실측 최대 4.0배 달라진다."""
+    env = srv.build_laminate_from_geometry(_sized(), materials={"AL6061": AL})
+    assert env["data"]["panel"] == {"Lx": 300.0, "Ly": 16.1}
+    assert env["data"]["load_axis"] == "L1_assumed"
+    msg = next(w["message"] for w in env["warnings"] if "하중" in w["message"])
+    assert "기하 순서" in msg and "하중 순서" in msg
+
+
+def test_load_axis_l2_puts_short_side_on_x():
+    env = srv.build_laminate_from_geometry(_sized(), materials={"AL6061": AL},
+                                           load_axis="L2")
+    assert env["data"]["panel"] == {"Lx": 16.1, "Ly": 300.0}
+    assert env["data"]["load_axis"] == "L2"
+    assert not any("하중" in w["message"] for w in env["warnings"])
+
+
+def test_load_axis_l1_is_explicit_and_quiet():
+    env = srv.build_laminate_from_geometry(_sized(), materials={"AL6061": AL},
+                                           load_axis="L1")
+    assert env["data"]["panel"] == {"Lx": 300.0, "Ly": 16.1}
+    assert env["data"]["load_axis"] == "L1"
+    assert not any("하중" in w["message"] for w in env["warnings"])
+
+
+def test_load_axis_swap_really_changes_buckling():
+    """경고가 주장하는 것을 시험이 직접 확인한다."""
+    a = srv.build_laminate_from_geometry(_sized(), materials={"AL6061": AL},
+                                         load_axis="L1")["data"]
+    b = srv.build_laminate_from_geometry(_sized(), materials={"AL6061": AL},
+                                         load_axis="L2")["data"]
+    na = srv.compute_buckling(a["laminate"], panel=a["panel"])["data"]["N_cr"]
+    nb = srv.compute_buckling(b["laminate"], panel=b["panel"])["data"]["N_cr"]
+    assert max(na, nb) / min(na, nb) > 3.0            # 세장 판 — 실측 3.98배
+
+
+def test_load_axis_is_irrelevant_for_the_compliant_core_gate():
+    """순응층 게이트는 min(a,b) 라 뒤집어도 같다 — 경고가 그렇게 말한다."""
+    import re
+    fold = {"unit_system": "SI_mm", "laminae": [
+        {"material": {"type": "isotropic", "E": 71000.0, "nu": 0.22},
+         "angle_deg": 0.0, "thickness": 0.03},
+        {"material": {"type": "isotropic", "E": 0.894, "nu": 0.49},
+         "angle_deg": 0.0, "thickness": 0.05},
+        {"material": {"type": "isotropic", "E": 71000.0, "nu": 0.22},
+         "angle_deg": 0.0, "thickness": 0.03}]}
+    got = []
+    for lx, ly in ((300.0, 16.1), (16.1, 300.0)):
+        w = [x["message"] for x in srv.compute_buckling(fold, panel={"Lx": lx, "Ly": ly})
+             ["warnings"] if "과대평가" in x["message"]]
+        m = re.search(r"([\d.]+)배 과대평가", w[0]) if w else None
+        got.append(m.group(1) if m else None)
+    assert got[0] == got[1] is not None
+
+
+def test_square_outline_makes_load_axis_moot():
+    """정사각이면 뒤집어도 같아 경고가 의미를 잃는다 — 종횡비를 함께 보고한다."""
+    env = srv.build_laminate_from_geometry(_sized(70.0, 69.0), materials={"AL6061": AL})
+    msg = next(w["message"] for w in env["warnings"] if "하중" in w["message"])
+    assert "1.01" in msg                               # 종횡비를 숫자로 적는다
+
+
+def test_bad_load_axis_rejected():
+    assert srv.build_laminate_from_geometry(
+        _sized(), load_axis="x")["errors"][0]["field"] == "load_axis"
+    assert srv.build_laminate_from_geometry(
+        _sized(), load_axis="Lx")["errors"][0]["field"] == "load_axis"
+
+
+# ── 외곽 채움비 — 직사각 이상화의 한계 ──────────────────────────────────────
+
+def test_low_fill_warns_about_rectangular_idealization():
+    env = srv.build_laminate_from_geometry(_sized(70.0, 69.0, fill=0.787),
+                                           materials={"AL6061": AL}, load_axis="L1")
+    assert env["data"]["panel_resolution"]["fill"] == pytest.approx(0.787)
+    assert any("채움비" in w["message"] and "직사각 a×b 가정" in w["message"]
+               for w in env["warnings"])
+
+
+def test_full_fill_stays_quiet():
+    env = srv.build_laminate_from_geometry(_sized(70.0, 69.0, fill=1.0),
+                                           materials={"AL6061": AL}, load_axis="L1")
+    assert not any("채움비" in w["message"] for w in env["warnings"])
+
+
+def test_absent_fill_is_not_invented():
+    env = srv.build_laminate_from_geometry(_sized(70.0, 69.0),
+                                           materials={"AL6061": AL}, load_axis="L1")
+    assert env["data"]["panel_resolution"]["fill"] is None
+    assert not any("채움비" in w["message"] for w in env["warnings"])

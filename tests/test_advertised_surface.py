@@ -91,3 +91,20 @@ def test_health_reports_the_same_version():
     res = client.get("/health")
     assert res.status_code == 200
     assert res.json()["version"] == config.SERVER_VERSION
+
+
+def test_determinism_claim_states_its_scope():
+    """**결정론 주장은 실제 범위를 넘지 않아야 한다.**
+
+    배포본과 로컬을 같은 입력으로 맞대 보니 고유값 분해 경로의 마지막 자리가 갈렸다
+    (numpy 2.5.1/OpenBLAS 0.3.33 vs 2.5.4/0.3.34, 상대차 1e-16~7e-12). 한 인스턴스 안에서는
+    바이트 동일이 성립하지만 **빌드가 다르면 아니다** — 주장을 그만큼 좁혀 적었고, 누가
+    무조건부로 되돌리면 이 시험이 걸린다.
+    """
+    import app.mcp_server as srv
+    claim = srv.get_server_info()["determinism"]
+    assert "같은 빌드" in claim
+    assert "payload_hash" in claim and "입력" in claim
+    for path in (MANIFEST, README):
+        text = path.read_text()
+        assert "같은 빌드" in text, path.name

@@ -10,7 +10,9 @@ execution_target: linux_runner
 description: |
   적층 복합재의 중립면(neutral surface)·ABD 강성·평가 지표(커플링/이방성/준등방성)를
   결정론적으로 계산하는 MCP 서버. LLM 에이전트가 직접 호출하는 계산 커널로,
-  동일 입력이면 바이트 단위로 동일한 응답을 보장한다(payload_hash 추적).
+  동일 입력이면 **같은 빌드 안에서** 바이트 단위로 동일한 응답을 보장한다(payload_hash 추적 —
+  해시는 입력을 해싱하므로 빌드와 무관하다). 빌드가 다르면 고유값 분해 경로의 마지막 자리가
+  갈릴 수 있다(BLAS 구현 차 — 실측 상대차 1e-16~7e-12).
   - 두 표면: MCP(/apps/laminate_analyzer_mcp/mcp, streamable HTTP)와
     REST(/apps/laminate_analyzer_mcp/api/v1/tools — 목록·스키마·실행, OpenAPI /docs).
     같은 계산·검증·envelope를 쓰므로 MCP 클라이언트 없는 소비자도 동일 결과를 얻는다.

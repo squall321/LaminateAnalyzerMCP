@@ -1,7 +1,9 @@
 # LaminateAnalyzerMCP
 
 적층 복합재의 **중립면(neutral surface)·ABD 강성·평가 지표**를 결정론적으로 계산하는 MCP 서버.
-LLM 에이전트가 계산을 직접 하지 않고 이 서버를 호출한다. 동일 입력 → 바이트 동일 응답(payload_hash 추적).
+LLM 에이전트가 계산을 직접 하지 않고 이 서버를 호출한다. 동일 입력 → **같은 빌드 안에서** 바이트 동일
+응답(payload_hash 는 입력을 해싱하므로 빌드와 무관). 빌드가 다르면 고유값 분해 경로의 마지막 자리가
+갈릴 수 있다 — 실측 상대차 1e-16~7e-12.
 
 - 계획/사양: [docs/mcp_laminate_planning.md](docs/mcp_laminate_planning.md) (수학 사양·규약·오류코드의 단일 소스)
 - 진행 상태: [checklist.md](checklist.md) · 결정 기록: [context-notes.md](context-notes.md)

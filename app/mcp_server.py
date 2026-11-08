@@ -1221,7 +1221,13 @@ def get_server_info() -> dict:
             "internal_units": "SI로 정규화 후 계산, 응답은 입력 단위계로 표시",
         },
         "error_codes": {code: name for code, (name, _, _) in CATALOG.items()},
-        "determinism": "동일 payload → 바이트 동일 응답 (include_debug=true의 debug 블록 제외)",
+        "determinism": ("동일 payload → **같은 빌드 안에서** 바이트 동일 응답"
+                        "(include_debug=true의 debug 블록 제외). 반복·난수·네트워크·시계가 "
+                        "없고 항수·격자가 고정이다. **빌드가 다르면 마지막 자리가 갈릴 수 "
+                        "있다** — 고유값 분해(eigh)를 쓰는 경로가 BLAS 구현에 따라 다르게 "
+                        "반올림한다. 실측 numpy 2.5.1/OpenBLAS 0.3.33 vs 2.5.4/0.3.34 에서 "
+                        "상대차 1e-16~7e-12(두 가까운 값의 차인 수렴 간격이 가장 크다). "
+                        "payload_hash 는 **입력**을 해싱하므로 빌드와 무관하다"),
     }
 
 

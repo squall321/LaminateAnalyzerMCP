@@ -1,7 +1,7 @@
 schema_version: 2
 id: laminate_analyzer_mcp
 name: Laminate Analyzer MCP
-version: 0.29.0
+version: 0.29.1
 owner: cae-automation
 status: beta
 app_type: web_app
@@ -16,6 +16,8 @@ description: |
   - 두 표면: MCP(/apps/laminate_analyzer_mcp/mcp, streamable HTTP)와
     REST(/apps/laminate_analyzer_mcp/api/v1/tools — 목록·스키마·실행, OpenAPI /docs).
     같은 계산·검증·envelope를 쓰므로 MCP 클라이언트 없는 소비자도 동일 결과를 얻는다.
+    **도구 표지(readOnlyHint 등)도 두 표면이 같게 낸다** — REST 가 빼 두어 REST 소비자가
+    읽기임을 알 수 없던 것을 고쳤다(2026-11-11).
     에이전트 등록 예) claude mcp add --transport http laminate-analyzer <포털베이스>/apps/laminate_analyzer_mcp/mcp
   - 헬스체크: /health (rest_base·mcp_endpoint 안내 포함). 웹 UI 없음.
   - Tool 43종: analyze_laminate(원샷 진입점), validate_laminate_input, compute_abd_matrix,

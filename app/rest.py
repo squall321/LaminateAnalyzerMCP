@@ -25,9 +25,17 @@ router = APIRouter(prefix="/api/v1", tags=["laminate"])
 
 
 def _tool_summary(t) -> dict:
+    """MCP `tools/list` 와 **같은 것**을 낸다 — 표지까지 포함한다.
+
+    표지(`readOnlyHint` 등)를 빼 두었더니 REST 소비자는 이 도구들이 읽기인지 알 수 없었다.
+    포털이 그걸 짚었다(2026-11-11) — "앱의 REST 목록에는 annotations 칸이 아예 없다".
+    이 모듈이 "MCP 와 동일한 레지스트리" 라고 적고 있으니 빼면 그 말이 넓어진다.
+    """
+    ann = t.annotations
     return {"name": t.name,
             "description": (t.description or "").strip(),
-            "input_schema": t.parameters}
+            "input_schema": t.parameters,
+            "annotations": (ann.model_dump(exclude_none=True) if ann is not None else None)}
 
 
 @router.get("/tools", summary="도구 목록과 입력 스키마")

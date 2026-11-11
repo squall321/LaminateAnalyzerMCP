@@ -86,6 +86,29 @@ def test_rest_surface_serves_the_same_tools(live_tools):
     assert rest == live_tools
 
 
+def test_rest_surface_carries_the_same_annotations():
+    """**표지도 같아야 한다.** REST 가 `annotations` 를 빼 두었더니 REST 소비자는 이 도구들이
+    읽기인지 알 수 없었다(포털이 2026-11-11 에 짚었다). 이 모듈은 "MCP 와 동일한 레지스트리"
+    라고 광고하므로 빼면 그 말이 실제보다 넓어진다.
+    """
+    async def main():
+        return {t.name: t.annotations for t in await srv.mcp.list_tools()}
+    mcp_ann = asyncio.run(main())
+    rest = {t["name"]: t.get("annotations") for t in
+            TestClient(app).get("/api/v1/tools").json()["tools"]}
+    assert set(rest) == set(mcp_ann)
+    for name, ann in mcp_ann.items():
+        got = rest[name]
+        assert got is not None, name
+        assert got["readOnlyHint"] is ann.readOnlyHint, name
+        assert got["destructiveHint"] is ann.destructiveHint, name
+        assert got["idempotentHint"] is ann.idempotentHint, name
+        assert got["openWorldHint"] is ann.openWorldHint, name
+    # 한 도구 상세에도 실린다
+    one = TestClient(app).get("/api/v1/tools/analyze_laminate").json()
+    assert one["annotations"]["readOnlyHint"] is True
+
+
 def test_health_reports_the_same_version():
     client = TestClient(app)
     res = client.get("/health")

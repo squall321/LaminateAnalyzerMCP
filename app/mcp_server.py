@@ -6,6 +6,7 @@ from typing import Annotated
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
+from mcp.types import ToolAnnotations
 
 from app import config, units
 from app.errors import CATALOG, item
@@ -29,6 +30,19 @@ mcp = FastMCP(
     instructions=_INSTRUCTIONS,
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
+
+
+# ── MCP 도구 표지 (2026-11-11) ────────────────────────────────────────────────
+# **네 값 모두 실측이다.** 게이트웨이가 이름의 `run` 으로 `run_progressive_failure`·
+# `run_sensitivity_analysis` 를 '쓰기' 로 판정해 운영자 확인 카드를 띄우고 있었다(포털 HP-53).
+# 실제로는 이 서버의 **43종 전부**가 읽기다 —
+#   readOnlyHint   : app/ 전체에 파일 쓰기·네트워크·DB·서브프로세스·스레드가 **하나도 없다**
+#   destructiveHint: 지우거나 되돌릴 수 없게 바꾸는 것이 없다
+#   idempotentHint : 같은 입력이면 바이트 동일(두 번 불러 확인, 호출 순서도 무관)
+#   openWorldHint  : 바깥 세계를 읽지 않는다 — 물성·형상도 **인자로** 받는다
+# 표지가 거짓이 되지 않게 시험이 둘을 본다(원천에 쓰기 원시어가 없다 · 불러도 전역이 안 바뀐다).
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False,
+                            idempotentHint=True, openWorldHint=False)
 
 
 def _alts(values) -> str:
@@ -297,7 +311,7 @@ def _guarded(fn, payload, **kwargs) -> dict:
                          unit_system=payload.get("unit_system") if isinstance(payload, dict) else None)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def analyze_laminate(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     include: Annotated[list[str] | None, Field(description=_A_INCLUDE)] = None,
@@ -318,7 +332,7 @@ def analyze_laminate(
                     include_abd_6x6=include_abd_6x6, include_debug=include_debug)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def validate_laminate_input(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
 ) -> dict:
@@ -330,7 +344,7 @@ def validate_laminate_input(
     return _guarded(PIPE.run_validation, laminate)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def compute_abd_matrix(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     include_abd_6x6: Annotated[bool, Field(description=_A_INCLUDE_ABD_6X6)] = False,
@@ -342,7 +356,7 @@ def compute_abd_matrix(
     return _guarded(PIPE.run_analysis, laminate, include=("abd",), include_abd_6x6=include_abd_6x6)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def compute_neutral_axis(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     mode: Annotated[str, Field(description=_A_MODE_NA)] = "clt_weighted",
@@ -355,7 +369,7 @@ def compute_neutral_axis(
     return _guarded(PIPE.run_analysis, laminate, include=("neutral_axis",), neutral_axis_mode=mode)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def evaluate_laminate(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA)] = None,
@@ -368,7 +382,7 @@ def evaluate_laminate(
     return _guarded(PIPE.run_analysis, laminate, include=("indices",), criteria=criteria)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def solve_load_response(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ)],
@@ -385,7 +399,7 @@ def solve_load_response(
                     scan_principal_direction=scan_principal_direction)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def run_sensitivity_analysis(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     angle_delta_deg: Annotated[float, Field(description=_A_ANGLE_DELTA)] = 1.0,
@@ -401,7 +415,7 @@ def run_sensitivity_analysis(
                     thickness_rel=thickness_rel, modulus_rel=modulus_rel)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def batch_evaluate_laminates(
     laminates: Annotated[list[dict], Field(description=_A_LAMINATES)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA)] = None,
@@ -419,7 +433,7 @@ def batch_evaluate_laminates(
                          warnings=[], payload={"laminates": laminates if isinstance(laminates, list) else []})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def generate_design_report(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA)] = None,
@@ -433,7 +447,7 @@ def generate_design_report(
     return _guarded(PIPE.run_report, laminate, criteria=criteria, language=language)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def compute_thermal_response(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
@@ -450,7 +464,7 @@ def compute_thermal_response(
     return _guarded(PIPE.run_thermal, laminate, delta_t=delta_T, panel=panel, delta_c=delta_C)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def homogenize_layer(
     components: Annotated[list[dict], Field(description=_A_COMPONENTS)],
 ) -> dict:
@@ -468,7 +482,7 @@ def homogenize_layer(
                          warnings=[], payload={"components": components if isinstance(components, list) else []})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def assess_crack_shielding(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     target_ply: Annotated[int, Field(description=_A_TARGET_PLY)],
@@ -485,7 +499,7 @@ def assess_crack_shielding(
     return _guarded(PIPE.run_crack_assessment, laminate, target_ply=target_ply, fracture=fracture)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def recover_ply_stresses(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     loads: Annotated[dict | None, Field(description=_A_LOADS)] = None,
@@ -510,7 +524,7 @@ def recover_ply_stresses(
                     detail=detail, panel=panel)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def check_design_rules(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     contiguity_limit: Annotated[int, Field(description=_A_CONTIGUITY_LIMIT)] = 4,
@@ -524,7 +538,7 @@ def check_design_rules(
     return _guarded(PIPE.run_design_rules, laminate, contiguity_limit=contiguity_limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def compute_buckling(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
@@ -559,7 +573,7 @@ def compute_buckling(
                     applied_Nx=applied_Nx)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def compute_natural_frequencies(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
@@ -581,7 +595,7 @@ def compute_natural_frequencies(
                     boundary=boundary)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def run_progressive_failure(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ)],
@@ -599,7 +613,7 @@ def run_progressive_failure(
                     delta_t=delta_T)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def compute_interlaminar_stresses(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     shear: Annotated[dict, Field(description=_A_SHEAR_REQ)],
@@ -617,7 +631,7 @@ def compute_interlaminar_stresses(
     return _guarded(PIPE.run_interlaminar, laminate, shear=shear, detail=detail)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def estimate_fatigue_life(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     loads_max: Annotated[dict, Field(description=_A_LOADS_MAX)],
@@ -639,7 +653,7 @@ def estimate_fatigue_life(
                     detail=detail, delta_t=delta_T)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def compute_bistable_shapes(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
@@ -662,7 +676,7 @@ def compute_bistable_shapes(
                     delta_c=delta_C)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def compute_large_deflection(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
@@ -684,7 +698,7 @@ def compute_large_deflection(
                     edge_condition=edge_condition)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def compute_postbuckling(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
@@ -705,7 +719,7 @@ def compute_postbuckling(
                     load_ratio=load_ratio)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def solve_nonlinear_shear_response(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ)],
@@ -726,7 +740,7 @@ def solve_nonlinear_shear_response(
     return _guarded(PIPE.run_nonlinear_shear, laminate, loads=loads)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def assess_free_edge_delamination(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ)],
@@ -754,7 +768,7 @@ def assess_free_edge_delamination(
     return _guarded(PIPE.run_free_edge_delamination, laminate, loads=loads, fracture=fracture)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def derive_lamina_from_constituents(
     fiber: Annotated[dict, Field(description=_A_FIBER)],
     matrix: Annotated[dict, Field(description=_A_MATRIX)],
@@ -784,7 +798,7 @@ def derive_lamina_from_constituents(
                          warnings=[], payload={"fiber": fiber if isinstance(fiber, dict) else {}})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def compute_moisture_uptake(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     diffusion: Annotated[dict, Field(description=_A_DIFFUSION)],
@@ -806,7 +820,7 @@ def compute_moisture_uptake(
                     time_s=time_s, mode=mode)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def assess_partial_composite_bending(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     span: Annotated[float, Field(description=_A_SPAN)],
@@ -830,7 +844,7 @@ def assess_partial_composite_bending(
     return _guarded(PIPE.run_partial_composite, laminate, span=span, core_ply=core_ply)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def solve_prescribed_curvature(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     kappa: Annotated[list | None, Field(description=_A_KAPPA)] = None,
@@ -858,7 +872,7 @@ def solve_prescribed_curvature(
                     epsilon0=epsilon0, loads=loads)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def compute_failure_envelope(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     plane: Annotated[str, Field(description=_A_PLANE)] = "Nx-Ny",
@@ -879,7 +893,7 @@ def compute_failure_envelope(
                     delta_t=delta_T)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def solve_required_thickness_scale(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
@@ -901,7 +915,7 @@ def solve_required_thickness_scale(
                     target_margin=target_margin, load_ratio=load_ratio, boundary=boundary)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def assess_sandwich_local_failure(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     core: Annotated[dict, Field(description=_A_CORE)],
@@ -926,7 +940,7 @@ def assess_sandwich_local_failure(
                     shear=shear, core_ply=core_ply)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def estimate_spectrum_life(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     blocks: Annotated[list, Field(description=_A_BLOCKS)],
@@ -945,7 +959,7 @@ def estimate_spectrum_life(
     return _guarded(PIPE.run_load_spectrum, laminate, blocks=blocks, delta_t=delta_T)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def homogenize_patterned_layer(
     components: Annotated[list[dict], Field(description=_A_COMPONENTS)],
 ) -> dict:
@@ -969,7 +983,7 @@ def homogenize_patterned_layer(
                          warnings=[], payload={"components": components if isinstance(components, list) else []})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def assess_bonded_lap_joint(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     adhesive: Annotated[dict, Field(description=_A_ADHESIVE)],
@@ -995,7 +1009,7 @@ def assess_bonded_lap_joint(
                     load=load, laminate_2=laminate_2, joint_type=joint_type)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def assess_notched_strength(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     hole_diameter: Annotated[float, Field(description=_A_HOLE_DIAMETER)],
@@ -1018,7 +1032,7 @@ def assess_notched_strength(
                     unnotched_strength=unnotched_strength, d0=d0, a0=a0)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def solve_stress_relaxation(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     times_s: Annotated[list, Field(description=_A_TIMES_S)],
@@ -1050,7 +1064,7 @@ def solve_stress_relaxation(
                     epsilon0=epsilon0, span=span)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def get_reference_cases(
     case_id: Annotated[str | None, Field(description=_A_CASE_ID)] = None,
 ) -> dict:
@@ -1063,7 +1077,7 @@ def get_reference_cases(
 
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def assess_crack_tip_field(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     ply: Annotated[int, Field(description=_A_CT_PLY)],
@@ -1092,7 +1106,7 @@ def assess_crack_tip_field(
                     evaluate_at=evaluate_at, fracture=fracture, hardening=hardening)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def assess_brittle_fracture(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     ply: Annotated[int, Field(description=_A_BR_PLY)],
@@ -1119,7 +1133,7 @@ def assess_brittle_fracture(
                     slow_crack_growth=slow_crack_growth)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def assess_interface_crack(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     interface: Annotated[int, Field(description=_A_IC_INTERFACE)],
@@ -1148,7 +1162,7 @@ def assess_interface_crack(
                     power_law=power_law)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def assess_crack_growth_rate(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     ply: Annotated[int, Field(description=_A_CG_PLY)],
@@ -1178,7 +1192,7 @@ def assess_crack_growth_rate(
                     fracture=fracture, roughness=roughness)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def build_laminate_from_geometry(
     stackup: Annotated[dict, Field(description=_A_GI_STACKUP)],
     materials: Annotated[dict | None, Field(description=_A_GI_MATERIALS)] = None,
@@ -1204,7 +1218,7 @@ def build_laminate_from_geometry(
     return _guarded(PIPE.run_geometry_intake, stackup, materials=materials,
                     angles=angles, panel=panel, bend=bend, load_axis=load_axis)
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def get_server_info() -> dict:
     """서버·엔진 버전, 지원 단위계, 한계값, Tool·오류코드 목록을 반환한다."""
     return {

@@ -108,3 +108,73 @@ def test_determinism_claim_states_its_scope():
     for path in (MANIFEST, README):
         text = path.read_text()
         assert "같은 빌드" in text, path.name
+
+
+# ── MCP 도구 표지 (readOnlyHint 등) ─────────────────────────────────────────
+# 게이트웨이가 이름의 `run` 으로 run_progressive_failure·run_sensitivity_analysis 를 '쓰기' 로
+# 판정해 운영자 확인 카드를 띄우고 있었다(포털 HP-53). 표지를 달아 고쳤고, **표지가 거짓이
+# 되지 않게** 아래 둘이 받친다 — 원천에 쓰기 원시어가 없다 · 불러도 전역이 바뀌지 않는다.
+WRITE_PRIMITIVES = (
+    "open(", ".write(", "write_text", "write_bytes", "mkdir", "unlink", "rmtree",
+    "tempfile", "subprocess", "socket", "requests.", "urllib", "httpx",
+    "sqlite3", "psycopg", "redis", "threading", "multiprocessing", "os.environ[",
+)
+
+
+def test_every_tool_declares_the_four_hints(live_tools):
+    """43종 전부 읽기다 — 하나라도 표지가 없으면 게이트웨이가 다시 쓰기로 본다."""
+    async def main():
+        return await srv.mcp.list_tools()
+    tools = asyncio.run(main())
+    assert {t.name for t in tools} == live_tools
+    for t in tools:
+        ann = t.annotations
+        assert ann is not None, t.name
+        assert ann.readOnlyHint is True, t.name
+        assert ann.destructiveHint is False, t.name
+        assert ann.idempotentHint is True, t.name
+        assert ann.openWorldHint is False, t.name
+
+
+def test_source_has_no_write_primitives():
+    """**표지를 거짓으로 만드는 변경을 막는다.** 캐시 하나 때문에 `open(` 이 들어오면 걸린다."""
+    offenders = []
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        for num, line in enumerate(path.read_text().splitlines(), 1):
+            code = line.split("#", 1)[0]
+            for prim in WRITE_PRIMITIVES:
+                if prim in code:
+                    offenders.append(f"{path.relative_to(ROOT)}:{num} {prim}")
+    assert offenders == [], offenders
+
+
+def test_calling_tools_changes_no_module_state():
+    """멱등 표지의 근거 — 불러도 모듈 수준 상태가 바뀌지 않는다."""
+    import copy
+    import importlib
+    import pkgutil
+    import app as app_pkg
+
+    def snapshot():
+        out = {}
+        for mod in pkgutil.walk_packages(app_pkg.__path__, "app."):
+            try:
+                m = importlib.import_module(mod.name)
+            except Exception:
+                continue
+            for key, val in vars(m).items():
+                if key.startswith("__"):
+                    continue
+                if isinstance(val, (list, dict, set)):
+                    out[f"{mod.name}.{key}"] = copy.deepcopy(val)
+        return out
+
+    lam = srv.get_reference_cases("cross_ply_fpf")["input"]["laminate"]
+    before = snapshot()
+    first = srv.run_progressive_failure(lam, loads={"N": [100.0, 0.0, 0.0]})
+    second = srv.run_sensitivity_analysis(lam)
+    after = snapshot()
+    assert [k for k in before if before[k] != after.get(k)] == []
+    # 두 번 불러도 같은 답 — 멱등의 직접 확인
+    assert srv.run_progressive_failure(lam, loads={"N": [100.0, 0.0, 0.0]}) == first
+    assert srv.run_sensitivity_analysis(lam) == second

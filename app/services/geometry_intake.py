@@ -178,6 +178,16 @@ def build(stackup: dict, materials: dict | None = None,
     """
     out: dict = {"ready": False, "missing": [], "notes": [], "laminate": None}
 
+    # **그쪽 까닭을 가장 먼저 올린다.** 전에는 이 올리기가 블록 조립 뒤에 있어서, 블록이
+    # 없어 이른 반환을 타면 **까닭이 통째로 버려졌다** — 거절은 하는데 왜인지 말하지 않는
+    # 꼴이었고, 가장 필요한 순간에 사라졌다(§21 에서 고친 유형이 다시 나왔다).
+    # StepForge 는 까닭을 **응답 머리의 notes 한 자리에만** 싣는다(2026-11-07 합의) —
+    # 파트를 건너뛰어 적층 환원을 못 냈다는 설명도 거기 온다.
+    if isinstance(stackup, dict):
+        for note in stackup.get("notes") or []:
+            if isinstance(note, str) and note.strip():
+                out["notes"].append(f"[StepForge] {note}")
+
     # ① 적층이 아니면 그쪽 사유를 그대로 전한다
     if isinstance(stackup, dict) and stackup.get("is_stack") is False:
         out["missing"].append({
@@ -200,7 +210,9 @@ def build(stackup: dict, materials: dict | None = None,
         out["missing"].append({
             "what": "for_laminate_analysis",
             "why": "stackup_profile 응답에 for_laminate_analysis 블록이 없다",
-            "where": "StepForge stackup_profile(full=true) 로 다시 부를 것",
+            "where": ("**먼저 geometry_notes 를 볼 것** — StepForge 는 블록을 내지 않은 까닭을 거기 "
+                      "싣는다(파트를 건너뛰었거나 층이 겹쳤으면 다시 불러도 같다. 그때는 "
+                      "형상 쪽을 고쳐야 한다). 까닭이 없으면 full=true 로 다시 부를 것"),
         })
         return out
 
@@ -281,15 +293,6 @@ def build(stackup: dict, materials: dict | None = None,
                           stackup.get("outline") if isinstance(stackup, dict) else None)
     out["panel_resolution"] = pan
     out["panel"] = pan["panel"]
-
-    # StepForge 가 남긴 까닭을 **그대로 올린다.** 꼴 ②(넓이는 쟀지만 직사각을 못 쟀다)의
-    # 까닭과 층별 외곽이 크게 다르다는 알림이 **응답 머리의 notes 목록 한 자리에만** 온다
-    # (2026-11-07 합의 — outline.notes 라는 칸은 만들지 않기로 했으므로 읽지 않는다).
-    # 내 관찰과 섞이지 않게 접두를 붙인다.
-    if isinstance(stackup, dict):
-        for n in stackup.get("notes") or []:
-            if isinstance(n, str) and n.strip():
-                out["notes"].append(f"[StepForge] {n}")
 
     tc = stackup.get("thickness_check") if isinstance(stackup, dict) else None
     if isinstance(tc, dict):

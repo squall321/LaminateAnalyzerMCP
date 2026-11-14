@@ -922,3 +922,52 @@ def test_l1_axis_is_surfaced_for_choosing_the_load_axis():
     assert "L1 변의 월드 방향" in msgs
     # 0 성분이 섞인 벡터를 치수 판정(_num, 양수만)으로 거르면 안 된다
     assert GI._num(0.0) is False
+
+
+# ── 거절할 때 **왜** 인지도 말한다 (2026-11-14) ───────────────────────────────
+# StepForge 는 까닭을 **응답 머리의 notes 한 자리에만** 싣는다. 그 올리기가 블록 조립 뒤에
+# 있어서, 블록이 없어 이른 반환을 타면 까닭이 통째로 버려졌다 — 거절은 하는데 왜인지 말하지
+# 않는 꼴이고, **가장 필요한 순간에** 사라졌다.
+@pytest.mark.parametrize("stackup,what,reason", [
+    ({"is_stack": True,
+      "layers": [{"thickness": 0.5, "material": "AL6061"}],
+      "skipped_parts": [{"path": "asm/part_7", "reason": "OCC 가 상자를 못 잰다"}],
+      "skipped_parts_count": 1,
+      "notes": ["파트 1 개를 건너뛰어 적층 환원(for_laminate_analysis)은 내지 않는다"]},
+     "for_laminate_analysis", "건너뛰어"),
+    ({"is_stack": False, "reason": "두께 축을 못 찾았다",
+      "notes": ["면이 평행하지 않다"]}, "is_stack", "평행하지 않다"),
+    ({"is_stack": True, "interference": [{"pair": "a-b"}],
+      "notes": ["층 2·3 이 0.4mm 겹친다"]}, "interference", "겹친다"),
+])
+def test_refusal_carries_their_reason(stackup, what, reason):
+    env = srv.build_laminate_from_geometry(stackup, materials=LIVE_MAT, angles=[0.0])
+    d = env["data"]
+    assert d["ready"] is False and d["laminate"] is None
+    assert d["missing"][0]["what"] == what
+    surfaced = " ".join(d["geometry_notes"])
+    assert "[StepForge]" in surfaced and reason in surfaced
+
+
+def test_missing_block_does_not_promise_a_retry_will_help():
+    """**실행 불가능한 지시를 주지 않는다.**
+
+    파트를 건너뛰거나 층이 겹쳐서 블록이 없는 것이면 `full=true` 로 다시 불러도 같다.
+    PC2-03("y방향만 압축이다 — 축을 바꿔 호출할 것")과 같은 유형이라 그때처럼 고쳤다.
+    """
+    env = srv.build_laminate_from_geometry(
+        {"is_stack": True, "layers": [{"thickness": 0.5}],
+         "notes": ["파트를 건너뛰어 적층 환원은 내지 않는다"]},
+        materials=LIVE_MAT, angles=[0.0])
+    where = env["data"]["missing"][0]["where"]
+    # 응답에 실제로 있는 칸 이름을 가리킨다 — `notes` 가 아니라 `geometry_notes` 다
+    assert "geometry_notes" in where
+    assert "geometry_notes" in env["data"]
+    assert "다시 불러도 같다" in where
+
+
+def test_quiet_path_still_has_no_phantom_notes():
+    """침묵 시험 — 그쪽이 notes 를 안 주면 내가 지어내지 않는다."""
+    env = srv.build_laminate_from_geometry(_live_block(), materials=LIVE_MAT,
+                                           angles=[0.0, 0.0], load_axis="L1")
+    assert [n for n in env["data"]["geometry_notes"] if n.startswith("[StepForge]")] == []

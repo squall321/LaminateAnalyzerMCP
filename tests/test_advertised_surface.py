@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import pathlib
 import re
 
@@ -171,33 +172,69 @@ def test_source_has_no_write_primitives():
     assert offenders == [], offenders
 
 
-def test_calling_tools_changes_no_module_state():
-    """멱등 표지의 근거 — 불러도 모듈 수준 상태가 바뀌지 않는다."""
+# 도구를 불러도 바뀌어도 되는 모듈 상태 — **순수 메모만** 허용한다.
+# `_PQ_CACHE` 는 보 고유값 적분을 (경계쌍, 모드)로 memo 한다. 답을 바꿀 수 없다(아래에서 확인).
+ALLOWED_MEMO = {"app.solver.plate_navier._PQ_CACHE"}
+
+
+def _module_state_snapshot():
     import copy
     import importlib
     import pkgutil
     import app as app_pkg
-
-    def snapshot():
-        out = {}
-        for mod in pkgutil.walk_packages(app_pkg.__path__, "app."):
-            try:
-                m = importlib.import_module(mod.name)
-            except Exception:
+    out = {}
+    for mod in pkgutil.walk_packages(app_pkg.__path__, "app."):
+        try:
+            m = importlib.import_module(mod.name)
+        except Exception:
+            continue
+        for key, val in vars(m).items():
+            if key.startswith("__"):
                 continue
-            for key, val in vars(m).items():
-                if key.startswith("__"):
-                    continue
-                if isinstance(val, (list, dict, set)):
-                    out[f"{mod.name}.{key}"] = copy.deepcopy(val)
-        return out
+            if isinstance(val, (list, dict, set)):
+                out[f"{mod.name}.{key}"] = copy.deepcopy(val)
+    return out
 
-    lam = srv.get_reference_cases("cross_ply_fpf")["input"]["laminate"]
-    before = snapshot()
-    first = srv.run_progressive_failure(lam, loads={"N": [100.0, 0.0, 0.0]})
-    second = srv.run_sensitivity_analysis(lam)
-    after = snapshot()
-    assert [k for k in before if before[k] != after.get(k)] == []
-    # 두 번 불러도 같은 답 — 멱등의 직접 확인
-    assert srv.run_progressive_failure(lam, loads={"N": [100.0, 0.0, 0.0]}) == first
-    assert srv.run_sensitivity_analysis(lam) == second
+
+def test_only_pure_memo_caches_change_when_tools_run():
+    """**내가 처음 쓴 단정이 너무 넓었다.**
+
+    "불러도 전역이 안 바뀐다" 로 적어 두고 도구 **둘만** 불렀는데, 그 둘이 보 고유함수
+    경로를 타지 않아서 통과했다. 고정단·혼합 경계 1항 경로를 부르면 `_PQ_CACHE` 가 찬다
+    (실측 0 → 40). 그래서 단정을 **"순수 메모만 바뀐다"** 로 좁히고, 메모가 답을 바꿀 수
+    없다는 것을 아래 시험이 직접 본다. 새로운 종류의 상태가 생기면 여기서 걸린다.
+    """
+    case = srv.get_reference_cases("isotropic_square_buckling")["input"]
+    lam, panel = case["laminate"], case["panel"]
+    fpf = srv.get_reference_cases("cross_ply_fpf")["input"]["laminate"]
+    calls = (
+        lambda: srv.compute_buckling(lam, panel),
+        lambda: srv.compute_buckling(lam, panel, boundary="clamped"),
+        lambda: srv.compute_buckling(lam, panel, boundary="CCSS"),
+        lambda: srv.compute_buckling(lam, panel, loads={"Nxy": 1.0}),
+        lambda: srv.compute_buckling(lam, panel, loads={"Nxy": 1.0}, boundary="clamped"),
+        lambda: srv.compute_natural_frequencies(lam, panel, boundary="clamped"),
+        lambda: srv.run_progressive_failure(fpf, loads={"N": [100.0, 0.0, 0.0]}),
+        lambda: srv.run_sensitivity_analysis(fpf),
+    )
+    before = _module_state_snapshot()
+    for fn in calls:
+        fn()
+    after = _module_state_snapshot()
+    changed = {k for k in before if before[k] != after.get(k)}
+    assert changed <= ALLOWED_MEMO, sorted(changed - ALLOWED_MEMO)
+
+
+def test_memo_cannot_change_an_answer():
+    """멱등 표지의 **실제** 근거 — 캐시가 비었든 차 있든 같은 답이다."""
+    from app.solver import plate_navier as nav
+    case = srv.get_reference_cases("isotropic_square_buckling")["input"]
+    lam, panel = case["laminate"], case["panel"]
+    nav._PQ_CACHE.clear()
+    cold = json.dumps(srv.compute_buckling(lam, panel, boundary="clamped"), sort_keys=True)
+    assert len(nav._PQ_CACHE) > 0            # 실제로 찼다
+    warm = json.dumps(srv.compute_buckling(lam, panel, boundary="clamped"), sort_keys=True)
+    nav._PQ_CACHE.clear()
+    cold_again = json.dumps(srv.compute_buckling(lam, panel, boundary="clamped"),
+                            sort_keys=True)
+    assert cold == warm == cold_again

@@ -971,3 +971,66 @@ def test_quiet_path_still_has_no_phantom_notes():
     env = srv.build_laminate_from_geometry(_live_block(), materials=LIVE_MAT,
                                            angles=[0.0, 0.0], load_axis="L1")
     assert [n for n in env["data"]["geometry_notes"] if n.startswith("[StepForge]")] == []
+
+
+# ── 온전하지 않은 판 치수는 받지 않는다 (2026-11-15) ─────────────────────────
+# StepForge 가 "끝이 없는 면이 든 판에서 외곽·상자에 ±1e100 이 섞일 수 있었다" 고 알려 와
+# 재 보니, 그 값이 `status: ok` · `ready: true` · **경고 0** 으로 통과하고 compute_buckling 이
+# N_cr 2.9e190 을 정상 답처럼 냈다. 관문이 할 일을 안 하고 있었다.
+def test_num_rejects_non_finite():
+    """`_num` 에 유한성 검사가 없었다 — inf 가 `> 0` 을 통과했다."""
+    assert GI._num(float("inf")) is False
+    assert GI._num(float("-inf")) is False
+    assert GI._num(float("nan")) is False
+    assert GI._num(0.0) is False and GI._num(-1.0) is False
+    assert GI._num(1.0) is True
+
+
+@pytest.mark.parametrize("panel,outline,hint", [
+    ({"L1": 1e100, "L2": 60.0, "equivalent_square": 7.75e49}, None, "종횡비"),
+    ({"L1": float("inf"), "L2": 60.0}, None, "유한"),
+    ({"L1": float("nan"), "L2": 60.0}, None, "유한"),
+    ({"L1": -100.0, "L2": 60.0}, None, "유한"),
+    ({"L1": 60.0, "L2": 100.0, "equivalent_square": 77.5}, None, "L1 ≥ L2"),
+    ({"L1": 100.0, "L2": 60.0, "equivalent_square": 300.0}, None, "equivalent_square"),
+    ({"L1": 100.0, "L2": 60.0, "equivalent_square": 77.5},
+     {"area": 9000.0, "L1": 100.0, "L2": 60.0, "fill": 1.5}, "채움비"),
+])
+def test_unsound_panel_is_refused_with_the_reason(panel, outline, hint):
+    block = {"is_stack": True,
+             "for_laminate_analysis": {
+                 "unit_system": "SI_mm", "panel": panel,
+                 "laminae": [{"thickness": 0.5, "material_name": "AL6061"}] * 2}}
+    if outline:
+        block["outline"] = outline
+    env = srv.build_laminate_from_geometry(block, materials=LIVE_MAT,
+                                           angles=[0.0, 0.0], load_axis="L1")
+    pr = env["data"]["panel_resolution"]
+    assert pr["source"] == "unsound"
+    assert pr["panel"] is None
+    assert hint in pr["reason"], pr["reason"]
+    loud = [w for w in env["warnings"] if "온전하지 않다" in w["message"]]
+    assert loud, "까닭이 응답에만 있고 아무것도 가리지 않으면 조용히 지나간다"
+
+
+def test_unsound_panel_cannot_produce_a_buckling_answer():
+    """**이것이 핵심이다.** 전에는 1e100 치수로 N_cr 2.9e190 이 정상 답처럼 나왔다."""
+    block = {"is_stack": True,
+             "for_laminate_analysis": {
+                 "unit_system": "SI_mm",
+                 "panel": {"L1": 1e100, "L2": 60.0, "equivalent_square": 7.75e49},
+                 "laminae": [{"thickness": 0.5, "material_name": "AL6061"}] * 2}}
+    d = srv.build_laminate_from_geometry(block, materials=LIVE_MAT,
+                                         angles=[0.0, 0.0], load_axis="L1")["data"]
+    assert d["panel"] is None
+    env = srv.compute_buckling(d["laminate"], d["panel"])
+    assert env["status"] == "error"          # panel 없이는 좌굴을 묻지 못한다
+    assert env["errors"][0]["code"] == "E100"
+
+
+def test_sound_panel_stays_quiet_about_soundness():
+    """침묵 시험 — 그쪽 실측값에는 이 경고가 뜨지 않아야 한다."""
+    env = srv.build_laminate_from_geometry(_live_block(), materials=LIVE_MAT,
+                                           angles=[0.0, 0.0], load_axis="L1")
+    assert env["data"]["panel_resolution"]["source"] == "stepforge_L1_L2"
+    assert [w for w in env["warnings"] if "온전하지 않다" in w["message"]] == []

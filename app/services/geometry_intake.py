@@ -91,6 +91,50 @@ def _as_block(stackup: dict) -> dict | None:
     return blk if isinstance(blk, dict) else None
 
 
+# 판 종횡비 온전성 한계 — 이 서버의 판 해석이 다루는 범위 밖이면 치수를 잘못 받은 것이다.
+# §22 의 Ritz 항수 규칙이 종횡비 120 까지를 정확히 담고 그 밖은 경고하므로, 1e4 는 그보다
+# 두 자리 넉넉하다. **물리 문턱이 아니라 온전성 관문이다** — 넘으면 계산하지 않고 거절한다.
+PANEL_ASPECT_SANITY = 1.0e4
+# equivalent_square 는 √넓이이고 넓이 ≤ L1·L2 이므로 eq² ≤ L1·L2 가 그쪽 계약이다(테셀레이션
+# 오차를 감안해 느슨하게 본다)
+PANEL_AREA_TOL = 1.05
+
+
+def check_panel_sanity(raw: dict, fill: float | None) -> str | None:
+    """판 치수가 **그쪽이 선언한 계약과 이 서버의 범위** 안인가. 어긋나면 까닭 한 줄.
+
+    여기서 쓰는 판정은 셋 다 근거가 있다 —
+      ① 유한성·양수 (`_num`)
+      ② StepForge 선언: `L1 ≥ L2` · `fill = 넓이/(L1·L2) ∈ (0, 1]` · `eq = √넓이 ≤ √(L1·L2)`
+      ③ 이 서버의 범위: 종횡비가 `PANEL_ASPECT_SANITY` 를 넘으면 판 해석의 대상이 아니다
+    **지어낸 물리 문턱은 쓰지 않는다.**
+    """
+    if fill is not None and not (0.0 < fill <= PANEL_AREA_TOL):
+        return (f"외곽 채움비 fill = {fill:g} 가 (0, 1] 밖이다 — fill 은 넓이÷(L1×L2) 라 "
+                f"1 을 넘을 수 없다. 치수나 넓이가 잘못 왔다")
+    # **있는데 수가 아니면** 그 자체가 온전성 위반이다 — inf 가 `_num` 거짓이라 아래 분기를
+    # 건너뛰고 하류에서 NaN 이 되어서야 E403 으로 걸렸다(늦고, 까닭도 판 치수를 가리키지 않았다).
+    for key in ("L1", "L2", "equivalent_square", "Lx", "Ly"):
+        if key in raw and not _num(raw[key]):
+            return (f"panel.{key} = {raw[key]!r} 은 치수로 쓸 수 없다 — 양수이고 유한해야 한다"
+                    f"(끝이 없는 면이면 ±inf·±1e100 이 섞여 온다)")
+    l1, l2 = raw.get("L1"), raw.get("L2")
+    if _num(l1) and _num(l2):
+        lo, hi = (float(l2), float(l1)) if float(l1) >= float(l2) else (float(l1), float(l2))
+        if float(l1) < float(l2):
+            return (f"L1({l1:g}) < L2({l2:g}) 다 — StepForge 의 L1 ≥ L2 규약이 깨졌다. "
+                    f"두 변의 뜻을 확인할 것")
+        if hi / lo > PANEL_ASPECT_SANITY:
+            return (f"종횡비 {hi / lo:.3g} 는 이 서버의 판 해석 범위 밖이다"
+                    f"(온전성 한계 {PANEL_ASPECT_SANITY:g}) — 끝이 없는 면이나 단위 착오로 "
+                    f"치수가 잘못 왔을 가능성이 크다. 계산하지 않는다")
+        eq = raw.get("equivalent_square")
+        if _num(eq) and float(eq) ** 2 > PANEL_AREA_TOL * hi * lo:
+            return (f"equivalent_square({eq:g})² 가 L1×L2({hi * lo:g}) 보다 크다 — "
+                    f"eq 는 √넓이이고 넓이는 넓이 최소 직사각을 넘을 수 없다. 계약이 깨졌다")
+    return None
+
+
 def _pair(long_side: float, short_side: float, load_axis: str | None) -> dict:
     """(L1, L2) → {Lx, Ly}. **하중 축이 어느 변인지는 형상이 모른다.**
 
@@ -134,6 +178,10 @@ def normalize_panel(block: dict, override: dict | None,
     if not isinstance(raw, dict):
         return {"panel": None, "source": "absent", "aspect_ratio_known": False,
                 "reason": "StepForge 가 panel 을 내지 않았다(외곽을 못 쟀거나 적층이 아니다)"}
+    bad = check_panel_sanity(raw, fill)
+    if bad is not None:
+        return {"panel": None, "source": "unsound", "aspect_ratio_known": False,
+                "reason": bad, "fill": fill, "L1_axis": axis_vec}
     if {"L1", "L2"} <= set(raw):
         p = _pair(float(raw["L1"]), float(raw["L2"]), load_axis)
         return {**p, "source": "stepforge_L1_L2", "aspect_ratio_known": True,
@@ -347,4 +395,13 @@ def bend_radius_from_profile(bend: dict) -> dict | None:
 
 
 def _num(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+    """치수로 쓸 수 있는 수인가 — 양수이고 **유한**해야 한다.
+
+    유한성 검사가 없었다. `inf` 는 `> 0` 을 통과해 하류에서 NaN 이 되어서야 E403 으로
+    걸렸고(늦다), `1e100` 은 IEEE 로 유한하므로 **끝까지 통과했다**. StepForge 가 끝이 없는
+    면을 ±1e100 으로 내던 판이 있었다고 알려 와서(2026-11-15) 재 보니, 그 값이
+    `status: ok` · `ready: true` · 경고 0 으로 지나가고 compute_buckling 이 N_cr 2.9e190 을
+    정상 답처럼 냈다. **관문이 할 일을 안 했다.**
+    """
+    return (isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v) and v > 0)

@@ -6087,6 +6087,14 @@ def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=N
                                 f"직사각에서 멀다(구멍·둥근 모서리·기형). **이 서버의 판 해석은 "
                                 f"전부 직사각 a×b 가정이다**(Navier·Ritz) — 좌굴·진동수는 "
                                 f"그만큼 근사다"))
+    elif pr.get("source") == "unsound":
+        # 치수를 못 받은 것이 아니라 **온전하지 않은 치수가 왔다** — 받지 않는다.
+        # 끝이 없는 면이 ±1e100 으로 오던 판이 있었고(StepForge 2026-11-15 알림), 그때
+        # 이 서버는 N_cr 2.9e190 을 **정상 답처럼** 냈다. 관문이 할 일을 안 한 것이다.
+        warn.append(item("W130", field="panel",
+                         detail=f"**판 치수를 받지 않았다 — 온전하지 않다.** {pr.get('reason')} "
+                                f"계산을 막은 것이고, 이 판으로 좌굴·진동수를 물으면 panel 이 "
+                                f"없어 거절된다. 형상 쪽 치수를 고쳐 다시 받을 것"))
     elif pr.get("source") in ("absent", "unrecognized"):
         warn.append(item("W120", field="panel",
                          detail=f"panel 을 정하지 못했다({pr.get('reason')}) — 압축·좌굴·진동수 "

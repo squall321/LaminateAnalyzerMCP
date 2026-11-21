@@ -568,7 +568,7 @@ def test_coupled_solve_agrees_with_the_diagonal_method_without_twist(loads):
     for a55, a44 in ((200.0, 80.0), (40.0, 40.0)):
         k, g = R.fsdt_full_matrices(ORT, a55, a44, 300.0, 200.0, 10, 10, nx, ny, nxy)
         mu, _ = R._solve_pencil(k, g)
-        pos = mu[mu > R.RITZ_EIG_FLOOR]
+        pos = mu[R._signed_modes(mu)[0]]
         three = 1.0 / pos.max()
         diag = R.critical_multiplier(ORT, 300.0, 200.0, nx, ny, nxy, 10, 10,
                                      transverse_shear=(a55, a44))["positive"]["multiplier"]
@@ -678,7 +678,7 @@ def test_generic_assembler_reproduces_the_sine_kernel():
             for loads in ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.4, 0.2, 1.0)):
                 k, g = R.basis_matrices(Dm, a, b, 12, 12, *loads, R.BASIS_SIMPLE)
                 mu, _ = R._solve_pencil(k, g)
-                pos = mu[mu > R.RITZ_EIG_FLOOR]
+                pos = mu[R._signed_modes(mu)[0]]
                 ref = R.critical_multiplier(Dm, a, b, *loads, 12, 12)["positive"]
                 assert 1.0 / pos.max() == pytest.approx(ref["multiplier"], rel=1e-9)
 
@@ -1153,3 +1153,106 @@ def test_tool_mixed_determinism(iso_case):
                                                 boundary="CSSC"),
                            sort_keys=True, ensure_ascii=False) for _ in range(2))
     assert one == two
+
+
+# ── 하중 크기 불변 — 고유값 0 판정은 스펙트럼에 상대적이다 (§22.11) ────────────
+_SCALES = (1e-15, 1e-6, 1.0, 1e6, 1e15)
+_SCALED = {
+    "sine": lambda Dm, loads: R.buckling_multiplier(Dm, 1.5, 1.0, *loads),
+    "mixed": lambda Dm, loads: R.basis_multiplier(
+        Dm, 1.5, 1.0, *loads, (R.BASIS_CLAMPED_SIMPLE, R.BASIS_CLAMPED)),
+}
+
+
+def test_zero_threshold_is_relative_to_the_spectrum():
+    mu = np.array([-3.0, -2.0e-11, -1.0e-12, 0.0, 2.0e-12, 4.0e-9, 5.0])
+    for s in (1e-20, 1.0, 1e20):
+        pos, neg = R._signed_modes(s * mu)
+        assert pos.tolist() == [False, False, False, False, False, True, True]
+        assert neg.tolist() == [True, False, False, False, False, False, False]
+    pos, neg = R._signed_modes(np.zeros(5))
+    assert not pos.any() and not neg.any()
+
+
+@pytest.mark.parametrize("kind", sorted(_SCALED))
+@pytest.mark.parametrize("Dm,loads", [(ISO, (0.0, 0.0, 1.0)), (ORT, (1.0, 0.5, 0.0)),
+                                      (ANI, (0.4, 0.2, 1.0)), (ANI, (-1.0, 0.0, 0.6))])
+def test_multiplier_scales_inversely_with_the_load(kind, Dm, loads):
+    """하중을 s 배 하면 배수는 1/s 배다 — λ·s 도, 모드도, 가지가 있고 없음도 그대로다.
+
+    바닥이 절대값(|μ| > 1e-13)이던 때에는 그렇지 않았다. μ 가 하중에 비례하므로 하중이 작으면
+    참 고유값이 바닥 아래로 내려가 가지가 통째로 사라졌다.
+    """
+    solve = _SCALED[kind]
+    ref = solve(Dm, loads)
+    assert ref["positive"] is not None
+    for s in _SCALES:
+        got = solve(Dm, tuple(s * v for v in loads))
+        assert got["converged"] == ref["converged"]
+        for key in ("positive", "negative"):
+            assert (got[key] is None) == (ref[key] is None), (s, key)
+            if ref[key] is None:
+                continue
+            assert got[key]["multiplier"] * s == pytest.approx(ref[key]["multiplier"], rel=1e-9)
+            assert got[key]["mode"] == ref[key]["mode"], (s, key)
+
+
+@pytest.mark.parametrize("s", _SCALES)
+def test_one_sided_loads_keep_one_branch_at_any_scale(s):
+    """전부 압축이면 뒤집은 가지가 없고 전부 인장이면 주어진 가지가 없다 — 크기와 무관하다."""
+    comp = R.buckling_multiplier(ORT, 1.5, 1.0, s, 0.5 * s, 0.0)
+    tens = R.buckling_multiplier(ORT, 1.5, 1.0, -s, -0.5 * s, 0.0)
+    assert comp["positive"] is not None and comp["negative"] is None
+    assert tens["positive"] is None and tens["negative"] is not None
+    assert -tens["negative"]["multiplier"] == pytest.approx(comp["positive"]["multiplier"],
+                                                            rel=1e-12)
+
+
+def test_coupled_fsdt_ignores_its_null_space_at_any_load_scale():
+    """3MN 결합 풀이에는 **구조적 영공간**이 있다 — 하중은 처짐에만 일을 하므로 회전 2MN 개의
+    고유값은 0 이고, 수치로는 max|μ| 의 1e-16 배쯤 되는 잡음이다(실측 최대 8.0e-16).
+
+    절대 바닥은 하중이 크면 그 잡음을 고유값으로 받았다 — 좌굴할 수 없는 **순수 인장** 1e6 에서
+    배수 3.0e12 를 "수렴 간격 24%" 와 함께 냈다. 어느 크기에서도 None 이어야 한다.
+    """
+    a55, a44 = 1.0e3 * ANI[0, 0], 0.8e3 * ANI[0, 0]
+    ref = R.fsdt_coupled_multiplier(ANI, a55, a44, 4.0, 1.0, 1.0, 0.0, 0.3)
+    for s in _SCALES:
+        got = R.fsdt_coupled_multiplier(ANI, a55, a44, 4.0, 1.0, s, 0.0, 0.3 * s)
+        assert got["multiplier"] * s == pytest.approx(ref["multiplier"], rel=1e-9)
+        assert got["mode"] == ref["mode"]
+        assert got["convergence_gap"] == pytest.approx(ref["convergence_gap"], rel=1e-6)
+        assert R.fsdt_coupled_multiplier(ANI, a55, a44, 4.0, 1.0, -s, 0.0, 0.0) is None, s
+
+
+@pytest.mark.parametrize("s", [1e-15, 1e-12, 1e12])
+def test_tool_shear_buckling_does_not_depend_on_the_load_magnitude(iso_case, s):
+    """`Nxy = 1e-12` 에서 "이 하중 집합에서는 좌굴 고유값이 없습니다"(E100) 가 나왔다 — 거짓이다.
+
+    배수는 하중에 반비례할 뿐이고, 판은 전단을 얼마로 적든 같은 판이다.
+    """
+    lam, panel = iso_case
+    ref = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0})["data"]
+    env = srv.compute_buckling(lam, panel, loads={"Nxy": s})
+    assert env["status"] == "ok", env["errors"]
+    d = env["data"]
+    assert d["critical"]["multiplier"] * s == pytest.approx(ref["critical"]["multiplier"],
+                                                            rel=1e-9)
+    assert d["reversed_load_set"]["multiplier"] * s == pytest.approx(
+        ref["reversed_load_set"]["multiplier"], rel=1e-9)
+    assert d["critical"]["mode"] == ref["critical"]["mode"]
+    assert d["convergence"]["converged"] is True
+
+
+@pytest.mark.parametrize("s", [1e-12, 1e9])
+def test_tool_coupled_fsdt_does_not_depend_on_the_load_magnitude(s):
+    """3MN 결합 풀이도 같은 바닥을 쓴다 — `Nxy = 1e-12` 에서는 이 호출이 통째로 E100 이었다."""
+    panel = {"Lx": 300.0, "Ly": 200.0}
+    ref = srv.compute_buckling(_PM45, panel, loads={"Nxy": 1.0})["data"]["transverse_shear_fsdt"]
+    fs = srv.compute_buckling(_PM45, panel, loads={"Nxy": s})["data"]["transverse_shear_fsdt"]
+    assert fs["exact"] is True and fs["coupled"] is True
+    assert fs["multiplier"] * s == pytest.approx(ref["multiplier"], rel=1e-9)
+    assert fs["multiplier_shear_reversed"] * s == pytest.approx(
+        ref["multiplier_shear_reversed"], rel=1e-9)
+    assert fs["convergence_gap"] == pytest.approx(ref["convergence_gap"], rel=1e-6)
+

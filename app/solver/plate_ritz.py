@@ -50,8 +50,15 @@ RITZ_PROBE_BASE = 18
 # **실측으로 골랐다** — 등방·직교이방 간격 5e-5~3.6e-4, 비등방(D16≠0) 2.5e-3~4.6e-3 이다.
 # 1% 로 두면 M=N=64 에서도 값이 움직이는 비등방을 "수렴했다" 고 말하게 된다(거짓).
 RITZ_CONVERGENCE_WARN = 1.0e-3
-# 고유값 0 판정 — 이보다 작은 |μ| 는 하중이 일을 하지 않는 모드다
-RITZ_EIG_FLOOR = 1.0e-13
+# 고유값 0 판정 — |μ| 가 **max|μ| 의 이 비율**보다 작으면 하중이 일을 하지 않는 모드다
+# (`_signed_modes`). **절대값이면 안 된다**(처음에는 |μ| > 1e-13 이었다) — μ 는 하중에
+# 비례하므로 하중의 크기가 답을 바꾼다. 작은 하중에서는 참 고유값이 바닥 아래로 내려가
+# "좌굴하지 않는다" 가 되고(Nxy = 1e-12 N/mm 에서 실측), 큰 하중에서는 영공간의 잡음이 바닥을
+# 넘어 고유값 행세를 한다(좌굴할 수 없는 순수 인장 1e6 에서 배수 3.0e12 가 나왔다).
+# **실측으로 골랐다**(§22.11) — 영공간 잡음은 max|μ| 의 8.0e-16 이하다(결합 FSDT 96건, 전단
+# 벌점 A55·b²/D11 = 10 ~ 1e9. 1e16 까지 올려도 같다). 기저가 담은 반대 부호 가지는 가장
+# 작은 것이 1.9e-6 이다(인장 + 전단 0.07, 고전 58건 가운데 가지가 있던 36건). 그 사이다.
+RITZ_EIG_REL_FLOOR = 1.0e-10
 # 지배 모드가 항수의 이 비율을 넘으면 기저를 거의 다 쓴 것이다 — 더 담을 자리가 없다.
 # a/b=100 에서 64칸 중 62번이 지배였다(0.97) — `== 항수` 로 보면 이것을 놓친다.
 RITZ_EDGE_FRACTION = 0.9
@@ -255,7 +262,7 @@ def fsdt_coupled_multiplier(Dm: np.ndarray, a55: float, a44: float, a: float, b:
         if sol is None:
             return None
         mu, vecs = sol
-        mask = mu > RITZ_EIG_FLOOR
+        mask, _ = _signed_modes(mu)
         if not mask.any():
             return None
         sel = np.flatnonzero(mask)
@@ -451,8 +458,8 @@ def basis_multiplier(Dm: np.ndarray, a: float, b: float,
             return None
         mu, vecs = sol
         entry = {}
-        for key, mask, pick in (("positive", mu > RITZ_EIG_FLOOR, np.argmax),
-                                ("negative", mu < -RITZ_EIG_FLOOR, np.argmin)):
+        pos, neg = _signed_modes(mu)
+        for key, mask, pick in (("positive", pos, np.argmax), ("negative", neg, np.argmin)):
             if not mask.any():
                 entry[key] = None
                 continue
@@ -493,6 +500,17 @@ def _solve_pencil(k: np.ndarray, g: np.ndarray) -> tuple[np.ndarray, np.ndarray]
     return np.linalg.eigh(w)
 
 
+def _signed_modes(mu: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """고유값 μ 에서 (양의 가지, 음의 가지) 를 고른다 — 0 판정은 max|μ| 에 견준다.
+
+    λ = 1/μ 이고 μ 는 하중에 비례한다. 하중을 s 배 하면 스펙트럼 전체가 s 배가 되므로 바닥도
+    함께 움직여야 λ·s 가 변하지 않는다(`RITZ_EIG_REL_FLOOR`). 하중이 전부 0 이면 μ 도 전부
+    0 이라 어느 가지도 없다.
+    """
+    floor = RITZ_EIG_REL_FLOOR * float(np.max(np.abs(mu)))
+    return mu > floor, mu < -floor
+
+
 def _dominant_mode(vec: np.ndarray, m_terms: int, n_terms: int) -> tuple[int, int]:
     flat = int(np.argmax(np.abs(vec)))
     return flat // n_terms + 1, flat % n_terms + 1
@@ -513,8 +531,8 @@ def critical_multiplier(Dm: np.ndarray, a: float, b: float,
         return None
     mu, vecs = out
     res: dict = {"dof": int(m_terms * n_terms), "terms": [int(m_terms), int(n_terms)]}
-    for key, mask, pick in (("positive", mu > RITZ_EIG_FLOOR, np.argmax),
-                            ("negative", mu < -RITZ_EIG_FLOOR, np.argmin)):
+    pos, neg = _signed_modes(mu)
+    for key, mask, pick in (("positive", pos, np.argmax), ("negative", neg, np.argmin)):
         if not mask.any():
             res[key] = None
             continue

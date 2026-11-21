@@ -70,9 +70,11 @@ def test_ssss_is_exact_and_others_are_upper_bounds():
 
     assert k_of("SSSS") == pytest.approx(4.0, rel=1e-9)          # 정해
     assert k_of("CCCC") == pytest.approx(10.07 * 1.066, rel=1e-2)  # 상계 +6.6%
-    assert k_of("SSCC") == pytest.approx(6.97 * 1.116, rel=1e-2)   # 상계 +11.6%
+    # 정사각 SSCC 의 정해는 7.6913 이다(Lévy). 6.97 은 종횡비에 대한 최솟값(a/b=0.661)이라
+    # 정사각 값과 견줄 기준이 아니다 — 이전에는 그 둘을 견줘 "+11.6%" 라 적었다
+    assert k_of("SSCC") == pytest.approx(7.6913 * 1.011, rel=1e-3)   # 상계 +1.1%
     # 상계이므로 항상 정해보다 크다
-    assert k_of("CCCC") > 10.07 and k_of("SSCC") > 6.97
+    assert k_of("CCCC") > 10.07 and k_of("SSCC") > 7.6913
 
 
 def test_frequency_ratios_match_literature():

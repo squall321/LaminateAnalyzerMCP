@@ -17,6 +17,7 @@ import app.mcp_server as srv
 from app.services import pipeline as PIPE
 from app.solver import plate_navier as NAV
 from app.solver import plate_ritz as R
+from tests.oracle import plate_buckling as ORA
 
 ISO = np.array([[1.0, 0.3, 0.0], [0.3, 1.0, 0.0], [0.0, 0.0, 0.35]])
 ORT = np.array([[10.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.0, 1.2]])
@@ -330,7 +331,7 @@ def test_tool_determinism(iso_case):
     ({"loads": {"Nxy": float("inf")}}, "loads.Nxy"),
     ({"loads": {"Nxy": 1.0}, "load_ratio": 0.5}, "loads"),
     ({"loads": {"Nxy": 1.0}, "applied_Nx": 10.0}, "loads"),
-    ({"loads": {"Nxy": 1.0}, "boundary": "CCSS"}, "boundary"),   # §24 로 CCCC 는 풀린다
+    ({"loads": {"Nxy": 1.0}, "boundary": "SFSS"}, "boundary"),   # 자유변 — S·C 16종은 푼다(§24·§25)
     ({"loads": {"Nx": -1.0}}, "loads"),
 ])
 def test_refusals_are_explicit(iso_case, kwargs, field):
@@ -589,17 +590,21 @@ K_CC_SHEAR_STRIP = 8.98      # 무한띠 전단
 
 
 def _basis_energy_quad(Dm, a, b, m_terms, n_terms, coeff, nx, ny, nxy, nq, basis):
-    """일반 기저의 에너지를 직접 적분한다 — 조립과 무관한 경로."""
+    """일반 기저의 에너지를 직접 적분한다 — 조립과 무관한 경로.
+
+    basis 를 (x축 기저, y축 기저) 로 주면 축마다 다른 기저다(§25).
+    """
     d11, d12, d16 = Dm[0, 0], Dm[0, 1], Dm[0, 2]
     d22, d26 = Dm[1, 1], Dm[1, 2]
     d66 = Dm[2, 2]
     x = np.linspace(0.0, a, nq)
     y = np.linspace(0.0, b, nq)
     X, Y = np.meshgrid(x, y, indexing="ij")
+    basis_x, basis_y = (basis, basis) if isinstance(basis, str) else basis
 
     def shape(m, order, length, var):
         out = np.zeros_like(var)
-        for c, i, kind in R._harmonics(m, basis):
+        for c, i, kind in R._harmonics(m, basis_x if var is X else basis_y):
             k = i * np.pi / length
             amp, got = R._derive(c, k, kind, order)
             out = out + amp * (np.cos(k * var) if got == "cos" else np.sin(k * var))
@@ -678,7 +683,10 @@ def test_generic_assembler_reproduces_the_sine_kernel():
                 assert 1.0 / pos.max() == pytest.approx(ref["multiplier"], rel=1e-9)
 
 
-@pytest.mark.parametrize("basis", [R.BASIS_SIMPLE, R.BASIS_CLAMPED])
+@pytest.mark.parametrize("basis", [
+    R.BASIS_SIMPLE, R.BASIS_CLAMPED, R.BASIS_CLAMPED_SIMPLE, R.BASIS_SIMPLE_CLAMPED,
+    (R.BASIS_CLAMPED_SIMPLE, R.BASIS_SIMPLE), (R.BASIS_SIMPLE_CLAMPED, R.BASIS_CLAMPED),
+])
 @pytest.mark.parametrize("Dm", [ISO, ANI])
 def test_generic_assembly_matches_direct_energy_integration(basis, Dm):
     """새 기저의 에너지 블록은 문헌값이 없다 — 직접 적분이 유일한 검증이다."""
@@ -746,9 +754,12 @@ def test_tool_multi_term_clamped_beats_the_single_term_path(iso_case):
     assert "다항 고정단 기저로 정확히" in msgs
 
 
-@pytest.mark.parametrize("boundary", ["CCSS", "CS", "SSCC", "CSCS"])
-def test_tool_refuses_mixed_boundaries_for_shear(iso_case, boundary):
-    """혼합 경계 기저는 없다 — 없는 답을 만들지 않는다."""
+@pytest.mark.parametrize("boundary", ["CS", "SFSS", "CFCF", "SSSSS", "XXXX"])
+def test_tool_still_refuses_boundaries_it_cannot_solve(iso_case, boundary):
+    """자유변과 형식이 틀린 코드는 여전히 거절한다 — 없는 답을 만들지 않는다.
+
+    §25 이전에는 혼합 경계(CCSS·SSCC·CSCS)도 여기서 거절했다. 지금은 푼다.
+    """
     lam, panel = iso_case
     env = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0}, boundary=boundary)
     assert env["status"] == "error"
@@ -778,5 +789,367 @@ def test_tool_clamped_determinism(iso_case):
     lam, panel = iso_case
     one, two = (json.dumps(srv.compute_buckling(lam, panel, loads={"Nx": 0.3, "Nxy": 1.0},
                                                 boundary="clamped"),
+                           sort_keys=True, ensure_ascii=False) for _ in range(2))
+    assert one == two
+
+
+# ── §25 혼합 경계 기저 (CS·SC) ───────────────────────────────────────────────
+# 등방 정사각 1축(Nx) 압축 좌굴계수 k = N_cr·b²/(π²D). 한 축이 단순지지면 그 방향이 sin 으로
+# 분리되어(Lévy) **정해**가 있다 — 아래 여섯 자리는 Chebyshev 선점법으로 얻은 값이고, 문헌
+# (Timoshenko & Gere)은 세 자리로 6.74·7.69·5.74 를 싣는다.
+K_LEVY_SQUARE = {
+    ("CC", "SS"): 6.74319,   # 하중변 둘 다 고정
+    ("SS", "CC"): 7.69128,   # 비하중변 둘 다 고정
+    ("CS", "SS"): 4.84715,   # 하중변 하나만 고정
+    ("SS", "CS"): 5.74021,   # 비하중변 하나만 고정
+}
+# 종횡비에 대한 최솟값(문헌) — 비하중변 둘 다 고정 6.97(a/b=0.661), 하나만 고정 5.41(a/b=0.79)
+K_UNLOADED_CLAMPED_MIN = (0.661, 6.97)
+K_UNLOADED_ONE_CLAMPED_MIN = (0.79, 5.41)
+_MIXED_AXES = [("CC", "SS"), ("CS", "SS"), ("SC", "SS"), ("SS", "CC"), ("SS", "CS"), ("SS", "SC")]
+
+
+def _bases(pairs):
+    return R.PAIR_BASIS[pairs[0]], R.PAIR_BASIS[pairs[1]]
+
+
+def _levy(Dm, a, b, pairs, nx, ny):
+    """단순지지인 축을 분리해 정해를 낸다 — 어느 축이 단순지지인지에 맞춰 오라클의 축을 돌린다."""
+    if pairs[1] == "SS":
+        return ORA.levy_min(Dm, a, b, pairs[0], nx, ny)[0]
+    swapped = np.array([[Dm[1, 1], Dm[0, 1], 0.0], [Dm[0, 1], Dm[0, 0], 0.0],
+                        [0.0, 0.0, Dm[2, 2]]])
+    return ORA.levy_min(swapped, b, a, pairs[1], ny, nx)[0]
+
+
+def _mixed_shape(basis, m, x, length, order=0):
+    """기저 함수를 **식 그대로** 쓴다 — 커널의 _harmonics·_derive 를 거치지 않는 길이다."""
+    lo, hi = (m - 0.5) * np.pi / length, (m + 0.5) * np.pi / length
+    if basis == R.BASIS_CLAMPED_SIMPLE:      # cos(lo·x) − cos(hi·x)
+        return (np.cos(lo * x) - np.cos(hi * x), -lo * np.sin(lo * x) + hi * np.sin(hi * x),
+                -lo ** 2 * np.cos(lo * x) + hi ** 2 * np.cos(hi * x))[order]
+    return (np.sin(lo * x) + np.sin(hi * x), lo * np.cos(lo * x) + hi * np.cos(hi * x),
+            -lo ** 2 * np.sin(lo * x) - hi ** 2 * np.sin(hi * x))[order]   # sin(lo·x) + sin(hi·x)
+
+
+def test_mixed_bases_satisfy_the_boundary_conditions():
+    """고정 끝에서 w=0·w′=0, 단순지지 끝에서 w=0·w″=0 — **항마다** 성립한다."""
+    length = 2.3
+    for basis, clamped_end, simple_end in ((R.BASIS_CLAMPED_SIMPLE, 0.0, length),
+                                           (R.BASIS_SIMPLE_CLAMPED, length, 0.0)):
+        for m in range(1, 8):
+            scale = ((m + 0.5) * np.pi / length) ** 2
+            assert abs(_mixed_shape(basis, m, clamped_end, length, 0)) < 1e-12
+            assert abs(_mixed_shape(basis, m, clamped_end, length, 1)) < 1e-12 * scale
+            assert abs(_mixed_shape(basis, m, simple_end, length, 0)) < 1e-12
+            assert abs(_mixed_shape(basis, m, simple_end, length, 2)) < 1e-12 * scale
+            # 고정 끝의 곡률과 단순지지 끝의 기울기는 살아 있어야 한다 — 과구속이 아니다
+            assert abs(_mixed_shape(basis, m, clamped_end, length, 2)) > 1e-3 * scale
+            assert abs(_mixed_shape(basis, m, simple_end, length, 1)) > 1e-3
+
+
+def test_mixed_bases_are_mirror_images_of_each_other():
+    """SC_m(x) = (−1)^(m−1)·CS_m(L−x) — 두 기저는 같은 함수를 뒤집은 것이다."""
+    length = 1.7
+    xs = np.linspace(0.0, length, 41)
+    for m in range(1, 7):
+        cs = _mixed_shape(R.BASIS_CLAMPED_SIMPLE, m, length - xs, length)
+        sc = _mixed_shape(R.BASIS_SIMPLE_CLAMPED, m, xs, length)
+        assert np.allclose(sc, (-1.0) ** (m - 1) * cs, atol=1e-12)
+
+
+@pytest.mark.parametrize("basis", [R.BASIS_CLAMPED_SIMPLE, R.BASIS_SIMPLE_CLAMPED])
+def test_half_odd_integrals_match_gauss_quadrature(basis):
+    """반홀수 조화의 닫힌 꼴 적분을 구적과 맞댄다 — 식을 직접 쓴 함수로, 커널 코드 없이."""
+    length, terms = 1.9, 7
+    xi, wq = np.polynomial.legendre.leggauss(80)
+    x = 0.5 * length * (xi + 1.0)
+    vals = {d: np.array([_mixed_shape(basis, m, x, length, d) for m in range(1, terms + 1)])
+            for d in (0, 1, 2)}
+    ax = R._axis_matrices(terms, length, basis)
+    for (dl, dr), mat in ax.items():
+        quad = (vals[dl] * wq) @ vals[dr].T * (0.5 * length)
+        assert np.allclose(mat, quad, rtol=1e-11, atol=1e-11 * np.abs(quad).max()), (dl, dr)
+
+
+def test_levy_oracle_reproduces_the_literature():
+    """오라클부터 문헌에 건다 — 커널을 맞대기 전에 기준이 맞는지 본다."""
+    for pairs, k_ref in K_LEVY_SQUARE.items():
+        assert _levy(ISO, 1.0, 1.0, pairs, 1.0, 0.0) / np.pi ** 2 == pytest.approx(k_ref, rel=2e-6)
+    for pair, (ar, k_min) in (("CC", K_UNLOADED_CLAMPED_MIN), ("CS", K_UNLOADED_ONE_CLAMPED_MIN)):
+        ks = [_levy(ISO, r, 1.0, ("SS", pair), 1.0, 0.0) / np.pi ** 2
+              for r in (ar - 0.08, ar, ar + 0.08)]
+        assert ks[1] == pytest.approx(k_min, rel=2e-3)
+        assert ks[1] < ks[0] and ks[1] < ks[2]          # 그 종횡비가 정말 골짜기다
+    # 단순지지로 부르면 Navier 정해 4 가 나온다 — 선점법 자체의 정밀도다
+    assert ORA.levy_min(ISO, 1.0, 1.0, "SS", 1.0, 0.0)[0] / np.pi ** 2 == pytest.approx(4.0, rel=1e-7)
+
+
+def test_mixed_literature_coefficients():
+    """등방 정사각 압축 — Ritz 는 상계라 정해 **위**에 있고, 그 차가 5e-4 안이다(실측 최대 2.4e-4)."""
+    for pairs, k_ref in K_LEVY_SQUARE.items():
+        r = R.basis_multiplier(ISO, 1.0, 1.0, 1.0, 0.0, 0.0, _bases(pairs))
+        k = _k_s(r["positive"]["multiplier"], 1.0, 1.0)
+        assert 0.0 <= k / k_ref - 1.0 < 5e-4, (pairs, k)
+        assert r["converged"] and r["negative"] is None      # 압축만이면 뒤집은 쪽은 인장이다
+    for pair, (ar, k_min) in (("CC", K_UNLOADED_CLAMPED_MIN), ("CS", K_UNLOADED_ONE_CLAMPED_MIN)):
+        r = R.basis_multiplier(ISO, ar, 1.0, 1.0, 0.0, 0.0, _bases(("SS", pair)))
+        assert _k_s(r["positive"]["multiplier"], 1.0, 1.0) == pytest.approx(k_min, rel=2e-3)
+
+
+@pytest.mark.parametrize("pairs", _MIXED_AXES)
+@pytest.mark.parametrize("Dm", [ISO, ORT])
+def test_one_simply_supported_axis_matches_the_levy_solution(pairs, Dm):
+    """한 축이 단순지지인 여섯 경계 × 종횡비 × 2축 하중 — 정해와 5e-4 안, 언제나 위쪽이다."""
+    for a, b in ((1.0, 1.0), (1.7, 1.0), (1.0, 2.2)):
+        for nx, ny in ((1.0, 0.0), (0.0, 1.0), (1.0, 0.5)):
+            r = R.basis_multiplier(Dm, a, b, nx, ny, 0.0, _bases(pairs))
+            err = r["positive"]["multiplier"] / _levy(Dm, a, b, pairs, nx, ny) - 1.0
+            # 아래쪽 여유 1e-7 은 선점법 오라클 자신의 정밀도다
+            assert -1e-7 < err < 5e-4, (pairs, a, b, nx, ny, err)
+
+
+def test_half_turn_leaves_the_plate_unchanged():
+    """판을 180° 돌리면 두 방향의 변 쌍이 **함께** 뒤집히고 D16·D26·Nxy 는 그대로다 — 같은 판이다.
+
+    그래서 'CSSS' 와 'SCSS' 는 어떤 강성·하중에서도 같은 값이고, S·C 16종은 서로 다른 판
+    **10개**다. 처음에는 "전단과 D16/D26 이 있으면 CSSS 와 SCSS 가 다른 문제" 라고 적었는데
+    틀렸다 — 한 축 거울상(부호가 뒤집힌다)만 보고 두 축 거울상(회전)을 놓쳤다. 이 시험의
+    전신이 그 말을 반증했다.
+    """
+    flip = {"CS": "SC", "SC": "CS", "SS": "SS", "CC": "CC"}
+    vals = {}
+    for px in flip:
+        for py in flip:
+            r = R.basis_multiplier(ANI, 1.3, 1.0, 0.4, 0.2, 1.0, _bases((px, py)))
+            vals[(px, py)] = (r["positive"]["multiplier"], r["negative"]["multiplier"])
+    for (px, py), v in vals.items():
+        assert vals[(flip[px], flip[py])] == pytest.approx(v, rel=1e-10), (px, py)
+    assert len({round(v[0], 6) for v in vals.values()}) == 10
+    # 축마다 따로 접으면(1항 경로의 normalize_boundary) 9개가 된다 — 갈라야 할 둘을 합친다
+    assert vals[("CS", "CS")][0] != pytest.approx(vals[("CS", "SC")][0], rel=1e-2)
+
+
+@pytest.mark.parametrize("pairs", [("CS", "SS"), ("CS", "CC"), ("SS", "CS"), ("CS", "CS")])
+def test_mirror_image_flips_shear_and_twist(pairs):
+    """**변의 순서를 접으면 안 되는 까닭** — 한 축 거울상은 Nxy·D16·D26 의 부호를 뒤집는다.
+
+    x → a−x 로 뒤집으면 w,x 와 w,xy 의 부호가 바뀐다. 그래서 x변 쌍을 뒤집은 문제는
+    D16·D26·Nxy 의 부호를 함께 뒤집은 문제와 **같은 값**이다. 부호를 뒤집지 않았을 때 다른
+    값이 되는 것은 **두 방향 모두 한쪽만 고정**일 때뿐이다 — 한 방향이 대칭이면 그 축을
+    마저 뒤집어도 경계가 그대로라 180° 회전(같은 판)이 된다.
+    """
+    flip = {"CS": "SC", "SC": "CS", "SS": "SS", "CC": "CC"}
+    mirrored = (flip[pairs[0]], pairs[1])
+    d_flip = ANI * np.array([[1.0, 1.0, -1.0], [1.0, 1.0, -1.0], [-1.0, -1.0, 1.0]])
+    here = R.basis_multiplier(ANI, 1.3, 1.0, 0.4, 0.2, 1.0, _bases(pairs))
+    there = R.basis_multiplier(d_flip, 1.3, 1.0, 0.4, 0.2, -1.0, _bases(mirrored))
+    for key in ("positive", "negative"):
+        assert there[key]["multiplier"] == pytest.approx(here[key]["multiplier"], rel=1e-10)
+    plain = R.basis_multiplier(ANI, 1.3, 1.0, 0.4, 0.2, 1.0, _bases(mirrored))
+    ratio = plain["positive"]["multiplier"] / here["positive"]["multiplier"]
+    if all(p in ("CS", "SC") for p in pairs):
+        # 부호를 함께 뒤집지 않으면 다른 판이다 — 접었다면 이 차이가 사라졌을 것이다
+        assert abs(ratio - 1.0) > 1e-2
+    else:
+        assert ratio == pytest.approx(1.0, rel=1e-10)
+
+
+def test_skew_boundary_splits_the_shear_sign_without_twist():
+    """두 방향 모두 한쪽만 고정이면 D16/D26 없이도 전단 방향에 따라 값이 갈린다.
+
+    한 방향이라도 대칭(SS·CC)이면 그 축 거울상이 경계를 그대로 두고 Nxy 만 뒤집으므로 두
+    방향이 같다. 둘 다 비대칭이면 그런 거울상이 없다 — 등방 정사각 실측 11.72 와 11.90.
+    """
+    for pairs in (("CS", "SS"), ("CC", "CS"), ("SC", "CC")):
+        r = R.basis_multiplier(ISO, 1.0, 1.0, 0.0, 0.0, 1.0, _bases(pairs))
+        assert abs(r["negative"]["multiplier"]) == pytest.approx(r["positive"]["multiplier"],
+                                                                 rel=1e-10)
+    skew = R.basis_multiplier(ISO, 1.0, 1.0, 0.0, 0.0, 1.0, _bases(("CS", "CS")))
+    k_pos = _k_s(skew["positive"]["multiplier"], 1.0, 1.0)
+    k_neg = _k_s(abs(skew["negative"]["multiplier"]), 1.0, 1.0)
+    assert k_pos == pytest.approx(11.72, rel=1e-3) and k_neg == pytest.approx(11.90, rel=1e-3)
+    # 한 축만 뒤집은 경계는 두 값이 자리를 바꾼다
+    other = R.basis_multiplier(ISO, 1.0, 1.0, 0.0, 0.0, 1.0, _bases(("CS", "SC")))
+    assert other["positive"]["multiplier"] == pytest.approx(abs(skew["negative"]["multiplier"]),
+                                                            rel=1e-10)
+    assert abs(other["negative"]["multiplier"]) == pytest.approx(skew["positive"]["multiplier"],
+                                                                 rel=1e-10)
+
+
+@pytest.mark.parametrize("pairs", [("CS", "SS"), ("SS", "SC"), ("CC", "CS"), ("CS", "CS"),
+                                   ("CS", "SC"), ("SC", "CC"), ("CC", "SS")])
+@pytest.mark.parametrize("name,Dm,tol", [("iso", ISO, 1e-3), ("ort", ORT, 1e-3),
+                                         ("ani", ANI, 1e-2)])
+def test_shear_and_twist_match_an_independent_polynomial_basis(pairs, name, Dm, tol):
+    """전단·비등방에는 정해가 없다 — **다른 기저**(다항식)의 Ritz 와 맞댄다.
+
+    둘 다 상계인데 다항식 쪽이 훨씬 빨리 수렴하므로 커널은 언제나 그 위에 있어야 한다.
+    실측 — 등방·직교이방은 6.5e-4 안이다. **D16/D26 이 크고 단순지지 변이 있으면 0.3~0.8%
+    남는다**: 삼각 기저가 단순지지 변에서 w″=0 까지 강제해 자연 경계조건(M_n=0)과 어긋나고
+    1/N 로만 수렴하기 때문이다. 그 경우 커널이 '수렴하지 않았다' 고 스스로 말하는지도 본다.
+    """
+    for a, b in ((1.0, 1.0), (1.5, 1.0)):
+        for loads in ((0.0, 0.0, 1.0), (0.5, 0.2, 1.0)):
+            r = R.basis_multiplier(Dm, a, b, *loads, _bases(pairs))
+            ref = ORA.poly_ritz(Dm, a, b, pairs, *loads, n=16)
+            signs = [("positive", ref[0])] + ([("negative", ref[1])] if loads[:2] == (0.0, 0.0)
+                                              else [])
+            for key, ref_value in signs:
+                err = r[key]["multiplier"] / ref_value - 1.0
+                assert 0.0 < err < tol, (name, pairs, a, loads, key, err)
+                # 큰 오차는 조용히 지나가지 않는다
+                assert err < 2e-3 or not r["converged"], (name, pairs, a, loads, key, err)
+
+
+def test_ordered_boundary_keeps_the_edge_order():
+    """다항 경로는 변의 순서를 지킨다 — 1항 경로의 normalize_boundary 는 축마다 'SC' 를 'CS' 로 접는다.
+
+    축마다 따로 접으면 CSCS 와 CSSC 가 한 판이 된다. 전단이나 D16/D26 이 있으면 둘은 다른 판이다.
+    """
+    assert NAV.normalize_boundary("CSSC") == NAV.normalize_boundary("CSCS")
+    assert NAV.ordered_boundary("CSSC") != NAV.ordered_boundary("CSCS")
+    assert NAV.ordered_boundary("SCSS") == ("SC", "SS")
+    assert NAV.normalize_boundary("SCSS") == ("CS", "SS")
+    assert NAV.ordered_boundary("cssc") == ("CS", "SC")
+    assert NAV.ordered_boundary("simply_supported") == ("SS", "SS")
+    assert NAV.ordered_boundary("clamped") == ("CC", "CC")
+    # 받아들이는 문자열 집합은 두 함수가 같다
+    for code in ("SSSS", "CCCC", "CSSC", "SCCS", "XX", "CS", "SSSSS", "SSSF", "CFCF", 5, None):
+        assert (NAV.ordered_boundary(code) is None) == (NAV.normalize_boundary(code) is None)
+    assert set(R.PAIR_BASIS) == set(NAV.EDGE_PAIRS)
+
+
+# ── §25 도구 경로 ────────────────────────────────────────────────────────────
+ALL_SC_BOUNDARIES = ["".join(p) for p in __import__("itertools").product("SC", repeat=4)]
+
+
+@pytest.mark.parametrize("boundary,edges", [
+    ("CCSS", ("clamped", "clamped", "simply_supported", "simply_supported")),
+    ("SSCC", ("simply_supported", "simply_supported", "clamped", "clamped")),
+    ("CSCS", ("clamped", "simply_supported", "clamped", "simply_supported")),
+    ("SCSS", ("simply_supported", "clamped", "simply_supported", "simply_supported")),
+])
+def test_tool_mixed_boundaries_used_to_be_refused(iso_case, boundary, edges):
+    """§25 이전에는 E100 으로 거절했다 — 한쪽만 고정인 변의 기저가 없었기 때문이다."""
+    lam, panel = iso_case
+    env = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0}, boundary=boundary)
+    assert env["status"] in ("ok", "warning")
+    d = env["data"]
+    assert d["method"] == "ritz_multi_term" and d["basis"] == "mixed_per_axis"
+    assert d["boundary"] == boundary
+    assert tuple(d["boundary_edges"][e] for e in ("x=0", "x=Lx", "y=0", "y=Ly")) == edges
+    names = {"SS": "sine", "CC": "cos_difference",
+             "CS": "half_odd_cos_difference", "SC": "half_odd_sin_sum"}
+    assert d["basis_axes"] == {"x": names[boundary[:2]], "y": names[boundary[2:]]}
+    assert any(boundary in a for a in env["assumptions"])
+    # 단순지지보다 강하고 4변 고정보다 약하다
+    ss = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0})["data"]["critical"]["multiplier"]
+    cc = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0},
+                              boundary="CCCC")["data"]["critical"]["multiplier"]
+    assert ss < d["critical"]["multiplier"] < cc
+
+
+def test_tool_every_s_c_boundary_is_solved(iso_case):
+    """S·C 16종이 모두 풀리고, 구속을 한 변 더할 때마다 값이 내려가지 않는다."""
+    lam, panel = iso_case
+    mult = {}
+    for boundary in ALL_SC_BOUNDARIES:
+        env = srv.compute_buckling(lam, panel, loads={"Nx": 0.5, "Nxy": 1.0}, boundary=boundary)
+        assert env["status"] in ("ok", "warning"), boundary
+        mult[boundary] = env["data"]["governing_multiplier"]["value"]
+    for boundary, value in mult.items():
+        for i, edge in enumerate(boundary):
+            if edge == "S":
+                stiffer = boundary[:i] + "C" + boundary[i + 1:]
+                assert mult[stiffer] > value * (1.0 - 2e-3), (boundary, stiffer)
+
+
+def test_tool_mixed_matches_the_levy_solution(iso_case):
+    """도구 경로까지 단위를 지나서도 정해가 나온다 — 비하중변 고정 k=7.6913."""
+    lam, panel = iso_case
+    e, nu, h, b = 70000.0, 0.3, 2.0, 200.0
+    d_ref = e * h ** 3 / (12 * (1 - nu ** 2))
+    for boundary, pairs in (("SSCC", ("SS", "CC")), ("CCSS", ("CC", "SS")),
+                            ("CSSS", ("CS", "SS")), ("SSSC", ("SS", "CS"))):
+        d = srv.compute_buckling(lam, panel, loads={"Nx": 1.0}, boundary=boundary)["data"]
+        k = _k_s(d["critical"]["multiplier"], b, d_ref)
+        assert 0.0 <= k / K_LEVY_SQUARE[pairs] - 1.0 < 5e-4, (boundary, k)
+
+
+def test_tool_reads_the_four_letters_in_edge_order(iso_case):
+    """'CSCS' 와 'CSSC' 는 다른 판이다 — y 방향 고정 변이 반대쪽이라 전단 두 방향이 자리를 바꾼다."""
+    lam, panel = iso_case
+    one = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0}, boundary="CSCS")["data"]
+    two = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0}, boundary="CSSC")["data"]
+    assert one["boundary_edges"]["y=0"] == "clamped" and two["boundary_edges"]["y=0"] != "clamped"
+    assert one["critical"]["multiplier"] != pytest.approx(two["critical"]["multiplier"], rel=5e-3)
+    assert one["critical"]["multiplier"] == pytest.approx(
+        two["reversed_load_set"]["multiplier"], rel=1e-9)
+    assert two["critical"]["multiplier"] == pytest.approx(
+        one["reversed_load_set"]["multiplier"], rel=1e-9)
+    # 한 방향만 한쪽 고정이면 뒤집어도 같은 판이다(180° 회전) — 전단이 있어도 값이 같다
+    c, s = (srv.compute_buckling(lam, panel, loads={"Nx": 0.3, "Nxy": 1.0},
+                                 boundary=code)["data"] for code in ("CSSS", "SCSS"))
+    assert c["critical"]["multiplier"] == pytest.approx(s["critical"]["multiplier"], rel=1e-12)
+    assert c["boundary_edges"] != s["boundary_edges"]
+    # 1항 경로는 접는다 — 압축만이고 D16=D26=0 이라 거울상이 같은 값이기 때문이다
+    a = srv.compute_buckling(lam, panel, boundary="CSCS")["data"]
+    b = srv.compute_buckling(lam, panel, boundary="SCSC")["data"]
+    assert a["N_cr"] == b["N_cr"] and a["boundary_pairs"] == b["boundary_pairs"]
+
+
+def test_tool_skew_boundary_names_itself_in_the_sign_warning(iso_case, monkeypatch):
+    """전단 방향 경고의 까닭이 맞는지 — 등방에는 D16/D26 이 없으니 그 탓으로 돌리면 틀린 말이다.
+
+    비대칭 경계만으로 갈리는 폭은 실측 최대 1.03배(등방 정사각 1.0155)라 경고 문턱 1.05 를
+    넘지 않는다. 문턱을 낮춰 경고를 끌어내고 문장을 본다.
+    """
+    lam, panel = iso_case
+    quiet = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0}, boundary="CSCS")
+    assert not any("갈린다" in w.get("message", "") for w in quiet["warnings"])
+    d = quiet["data"]
+    spread = d["reversed_load_set"]["multiplier"] / d["critical"]["multiplier"]
+    assert spread == pytest.approx(1.0155, abs=5e-4)
+    assert d["governing_multiplier"]["value"] <= d["critical"]["multiplier"]
+    monkeypatch.setattr(PIPE, "RITZ_SIGN_SPREAD_WARN", 1.01)
+    loud = srv.compute_buckling(lam, panel, loads={"Nxy": 1.0}, boundary="CSCS")
+    msg = next(w["message"] for w in loud["warnings"] if "갈린다" in w.get("message", ""))
+    assert "한쪽 변만 고정인 비대칭 경계" in msg and "D16/D26" not in msg
+
+
+def test_single_term_errors_quoted_in_the_warning(iso_case):
+    """1항 경로 W130 이 싣는 숫자를 실측에 묶는다 — 문장만 고치고 값이 낡는 일을 막는다.
+
+    이전 문장은 "SSCC +11.6%(7.78 vs 6.97)" 였다. 6.97 은 **종횡비에 대한 최솟값**(a/b=0.661)
+    이고 7.78 은 정사각 값이라 서로 다른 판을 견준 것이다. 정사각 정해는 7.6913 이고 오차는
+    +1.1% 다. "혼합 경계일수록 오차가 크다" 도 규칙이 아니다 — 가장 큰 것은 CSCC 다.
+    """
+    lam, panel = iso_case
+    e, nu, h, b = 70000.0, 0.3, 2.0, 200.0
+    d_ref = e * h ** 3 / (12 * (1 - nu ** 2))
+    over = {}
+    for boundary in ALL_SC_BOUNDARIES:
+        one = srv.compute_buckling(lam, panel, boundary=boundary)["data"]["N_cr"]
+        truth = ORA.poly_ritz(ISO, 1.0, 1.0, (boundary[:2], boundary[2:]), 1.0, 0.0, 0.0)[0]
+        over[boundary] = _k_s(one, b, d_ref) / (truth / np.pi ** 2) - 1.0
+    assert over["SSSS"] == pytest.approx(0.0, abs=1e-9)
+    assert over["CCCC"] == pytest.approx(0.066, abs=5e-4)
+    assert over["CSCC"] == pytest.approx(0.112, abs=5e-4)
+    assert over["SSCC"] == pytest.approx(0.011, abs=5e-4)
+    mixed = {k: v for k, v in over.items() if k != "SSSS"}
+    assert min(mixed.values()) == pytest.approx(0.006, abs=5e-4)
+    assert max(mixed, key=mixed.get) in ("CSCC", "SCCC")
+    assert all(v > 0.0 for v in mixed.values())                # 1항은 언제나 상계다
+    msg = " ".join(w.get("message", "")
+                   for w in srv.compute_buckling(lam, panel, boundary="SSCC")["warnings"])
+    for quoted in ("CCCC +6.6%", "CSCC +11.2%", "SSCC +1.1%", "+0.6%~+11.2%"):
+        assert quoted in msg, quoted
+
+
+def test_tool_mixed_determinism(iso_case):
+    lam, panel = iso_case
+    one, two = (json.dumps(srv.compute_buckling(lam, panel, loads={"Nx": 0.3, "Nxy": 1.0},
+                                                boundary="CSSC"),
                            sort_keys=True, ensure_ascii=False) for _ in range(2))
     assert one == two

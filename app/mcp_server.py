@@ -126,7 +126,10 @@ _A_RITZ_LOADS = (f'전단을 포함한 하중 집합 {{{", ".join(_alts([k]) for
                  f'(단위 폭당 힘/길이, 압축 양수·인장 음수). **주면 다항 Ritz 전단 좌굴 경로**로 '
                  f'간다 — Nxy 는 사인 모드들을 커플링시켜 1항으로는 고유값이 아예 없다. '
                  f'응답의 critical.multiplier 는 이 집합의 배수이고 1 보다 작으면 이미 좌굴이다. '
-                 f'load_ratio·applied_Nx 와 함께 줄 수 없다(E100). SSSS 전용.')
+                 f'load_ratio·applied_Nx 와 함께 줄 수 없다(E100). boundary 의 S·C 조합 '
+                 f'16종을 모두 푼다 — 이 경로는 **변의 순서를 접지 않는다**(네 글자 = '
+                 f'x=0·x=Lx·y=0·y=Ly). 순서가 값을 가르는 것은 두 방향 모두 한쪽만 고정인 '
+                 f'코드다(CSCS 와 CSSC 는 다른 판, CSSS 와 SCSS 는 180° 돌린 같은 판).')
 _A_BOUNDARY = (f"판 경계조건 — {_alts(NAV.BOUNDARIES)} 또는 S·C 네 글자 코드"
                f"(앞 두 글자 = x변, 뒤 두 글자 = y변, 예 \"CCSS\"). 변 쌍은 "
                f"{_alts(NAV.BEAM_PAIRS)} 다. 단순지지 외에는 1항 Ritz **상계**라 비보수다. "
@@ -553,10 +556,12 @@ def compute_buckling(
     (압축 양수), Nxy 미지원. applied_Nx(압축 크기)를 주면 margin.factor = N_cr/Nx.
     **boundary**: "simply_supported"(기본, Navier 폐형해 m·n=1..10 스캔) | "clamped" |
     **S·C 4글자 코드** — 앞 두 글자가 x 방향 두 변, 뒤 두 글자가 y 방향 두 변이다
-    (예: "CCSS" = x변 고정-고정, y변 단순-단순). SS/CC/CS(=SC) 조합 9종을 지원한다.
+    (예: "CCSS" = x변 고정-고정, y변 단순-단순). SS/CC/CS(=SC) 조합 9종을 지원한다
+    (1항 경로는 'SC' 를 'CS' 로 접는다 — 압축만이고 D16=D26=0 이면 거울상이 같은 값이다).
     실제 패널은 고정단에 가까운 경우가 많고 N_cr 이 2.5배 이상 달라진다 — 다만 1항 Ritz 는
-    **상계**라 비보수다. 등방 정사각 실측 오차 CCCC +6.6%, SSCC +11.6% (W130).
-    'SSSS' 값을 하한으로 함께 보면 참값을 감싼다.
+    **상계**라 비보수다. 등방 정사각 실측 오차 CCCC +6.6%, CSCC +11.2%, SSCC +1.1% (W130).
+    'SSSS' 값을 하한으로 함께 보면 참값을 감싼다 — **정확한 값은 `loads={"Nx":…}` 로 부르면
+    나온다**(같은 경계를 다항 기저로 푼다, §24·§25).
     **자유변(F)은 거부한다** — 1항 Ritz 가 강체 모드를 놓쳐 6.4배 비보수가 된다(E100).
     비대칭 적층은 축소강성 D*로 근사(W130), D16/D26 유의 시 경고(W130).
     횡전단 유연성이 유의하면(R_s>0.02) corrected_N_cr(1차 FSDT 보정)을 함께 반환한다.
@@ -566,7 +571,14 @@ def compute_buckling(
     순압축 k=4.000000(Navier 폐형해 일치), 상호작용 Nx/Nx_cr+(Nxy/Nxy_cr)²=1 을 0.07% 로 맞춤.
     **Ritz 는 상계라 비보수다** — convergence.gap(두 격자 차이)과 converged 를 함께 읽을 것.
     D16/D26 이 있으면 **전단 부호에 따라 임계값이 갈린다**(실측 최대 7.7배) — 부호를 모르면
-    governing_multiplier 를 쓴다. SSSS 전용이고 횡전단은 담지 않는다(고전 판이론).
+    governing_multiplier 를 쓴다. **경계는 S·C 16종을 모두 푼다** — 단순지지는 이중사인,
+    고정-고정은 cos 차(§24), 한쪽만 고정은 반홀수 조화(§25) 기저다. 이 경로는 네 글자를
+    x=0·x=Lx·y=0·y=Ly 순서로 읽고 **접지 않는다** — 응답의 boundary_edges 로 확인할 것.
+    순서가 값을 가르는 것은 **두 방향 모두 한쪽만 고정**인 코드다. CSCS(≡SCSC)와 CSSC(≡SCCS)는
+    전단이나 D16/D26 이 있으면 다른 판이고, 이 넷은 D16/D26 없이도 전단 부호에 따라 값이
+    갈린다. 한 방향만 한쪽 고정이면 뒤집어도 같은 판이다(CSSS≡SCSS, 180° 회전).
+    횡전단은 SSSS 에서 정확히 담고(§23) 고정단이 낀 경계에서는 지시값만 낸다
+    (transverse_shear_fsdt.exact).
     """
     return _guarded(PIPE.run_buckling, laminate, panel=panel, load_ratio=load_ratio,
                     boundary=boundary, loads=loads,

@@ -1228,7 +1228,7 @@ RITZ_LOAD_KEYS = ("Nx", "Ny", "Nxy")
 RITZ_SIGN_SPREAD_WARN = 1.05
 
 
-def _check_ritz_loads(loads, load_ratio, applied_Nx, boundary):
+def _check_ritz_loads(loads, load_ratio, applied_Nx):
     """`loads` 경로의 입력 검사. 통과면 None, 아니면 오류 항목 하나.
 
     **모르는 키를 조용히 무시하지 않는다** — panel 과 같은 태도다(GATE-01). `typo_Nxy` 를
@@ -1255,16 +1255,13 @@ def _check_ritz_loads(loads, load_ratio, applied_Nx, boundary):
                     detail="loads 와 load_ratio·applied_Nx 를 함께 줄 수 없습니다 — 하중을 "
                            "말하는 방식이 둘이면 어느 쪽이 참인지 응답에서 알 수 없습니다. "
                            "전단이 없으면 load_ratio 를, 있으면 loads 를 쓰세요")
-    from app.solver import plate_navier as NAV
-    if NAV.normalize_boundary(boundary) not in (("SS", "SS"), ("CC", "CC")):
-        return item("E100", field="boundary",
-                    detail="전단·조합하중 경로는 4변 단순지지(SSSS)와 4변 고정단(CCCC)만 "
-                           "지원합니다 — 각각 이중사인 기저와 cos 차 기저가 그 경계를 정확히 "
-                           "만족시킵니다(§22·§24). **혼합 경계**(CS·SSCC 등)는 한 변이 단순지지, "
-                           "다른 변이 고정단인 기저가 필요하고 아직 넣지 않았습니다 — 없는 답을 "
-                           "만들지 않습니다. 압축만이면 boundary·load_ratio 로 1항 Ritz 경로를 "
-                           "쓸 수 있습니다(상계라 비보수임을 W130 으로 알립니다)")
     return None
+
+
+# 변 쌍 → 응답에 싣는 그 축의 기저 이름 (계획서 §25). 앞 글자가 좌표 0 쪽 변이다
+_RITZ_AXIS_BASIS = {"SS": "sine", "CC": "cos_difference",
+                    "CS": "half_odd_cos_difference", "SC": "half_odd_sin_sum"}
+_EDGE_NAME = {"S": "simply_supported", "C": "clamped"}
 
 
 def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
@@ -1274,13 +1271,21 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
     from app.solver import plate_ritz as RITZ
     to_si = units.TO_SI[si.unit_system]["load_n"]
     nx, ny, nxy = (float(loads.get(k, 0.0)) for k in RITZ_LOAD_KEYS)
-    clamped = NAV.normalize_boundary(boundary) == ("CC", "CC")
+    # **변의 순서를 접지 않는다**(§25) — 한 축 거울상은 Nxy·D16·D26 의 부호를 뒤집는다.
+    # 두 방향 모두 한쪽만 고정이면 CSCS 와 CSSC 가 다른 판인데, 1항 경로의
+    # normalize_boundary 는 축마다 접어 둘을 합친다(180° 회전인 CSSS≡SCSS 는 같은 판이 맞다).
+    pairs = NAV.ordered_boundary(boundary)
+    simple, clamped = pairs == ("SS", "SS"), pairs == ("CC", "CC")
+    # 두 방향 모두 한쪽 변만 고정이면 D16/D26 없이도 전단 방향에 따라 값이 갈린다
+    skew = all(p in ("CS", "SC") for p in pairs)
+    twisted = float(D_use[0, 2]) != 0.0 or float(D_use[1, 2]) != 0.0
 
     def _solve(sx, sy, sxy):
-        """경계에 맞는 기저로 푼다 — 고정단은 cos 차 기저다(§24)."""
-        if clamped:
-            return RITZ.clamped_multiplier(D_use, a, b, sx, sy, sxy)
-        return RITZ.buckling_multiplier(D_use, a, b, sx, sy, sxy)
+        """경계에 맞는 기저로 푼다 — 고정단은 cos 차(§24), 혼합 경계는 반홀수 조화다(§25)."""
+        if simple:
+            return RITZ.buckling_multiplier(D_use, a, b, sx, sy, sxy)
+        return RITZ.basis_multiplier(D_use, a, b, sx, sy, sxy,
+                                     (RITZ.PAIR_BASIS[pairs[0]], RITZ.PAIR_BASIS[pairs[1]]))
 
     res = _solve(nx * to_si, ny * to_si, nxy * to_si)
     if res is None or res.get("positive") is None:
@@ -1298,8 +1303,12 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
     pos = res["positive"]
     data = {
         "method": "ritz_multi_term",
-        "basis": ("clamped_cos_difference" if clamped else "double_sine"),
+        "basis": ("double_sine" if simple else "clamped_cos_difference" if clamped
+                  else "mixed_per_axis"),
+        "basis_axes": {"x": _RITZ_AXIS_BASIS[pairs[0]], "y": _RITZ_AXIS_BASIS[pairs[1]]},
         "boundary": boundary,
+        "boundary_edges": {edge: _EDGE_NAME[c] for edge, c in
+                           zip(("x=0", "x=Lx", "y=0", "y=Ly"), pairs[0] + pairs[1])},
         "loads_in": {k: float(loads.get(k, 0.0)) for k in RITZ_LOAD_KEYS},
         "critical": {
             "multiplier": pos["multiplier"],
@@ -1321,10 +1330,18 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                        "거친 격자와 조밀 격자의 차이로, 남은 비수렴의 크기를 가리킨다",
         },
         "applicability": {**appl, "transverse_shear": "포함하지 않는다(고전 판이론)"},
-        "definition": "w=ΣΣA_mn sin(mπx/a)sin(nπy/b) 의 다항 Ritz. K A = λ G A 를 Cholesky 로 "
-                      "표준 대칭 문제로 바꿔 푼다. Nxy 는 m+p·n+q 가 둘 다 홀수인 모드들을 "
-                      "커플링시켜 1항으로는 고유값이 아예 없다. D16/D26 도 같은 규칙으로 들어간다 "
-                      "— 이 경로는 Navier 경로와 달리 비등방을 근사하지 않고 담는다",
+        "definition": ("w=ΣΣA_mn sin(mπx/a)sin(nπy/b) 의 다항 Ritz. K A = λ G A 를 Cholesky 로 "
+                       "표준 대칭 문제로 바꿔 푼다. Nxy 는 m+p·n+q 가 둘 다 홀수인 모드들을 "
+                       "커플링시켜 1항으로는 고유값이 아예 없다. D16/D26 도 같은 규칙으로 들어간다 "
+                       "— 이 경로는 Navier 경로와 달리 비등방을 근사하지 않고 담는다"
+                       if simple else
+                       "w=ΣΣA_mn X_m(x)Y_n(y) 의 다항 Ritz. X·Y 는 그 방향 두 변의 경계조건을 "
+                       "**정확히** 만족하는 삼각 기저다(basis_axes) — 단순-단순 sin(mπx/L), "
+                       "고정-고정 cos((m−1)πx/L)−cos((m+1)πx/L)(§24), 고정-단순 "
+                       "cos((m−½)πx/L)−cos((m+½)πx/L), 단순-고정 sin((m−½)πx/L)+sin((m+½)πx/L)"
+                       "(§25). K A = λ G A 를 Cholesky 로 표준 대칭 문제로 바꿔 푼다. "
+                       "critical.mode 는 **지배 기저 함수의 번호**이지 반파 수가 아니다. "
+                       "Nxy 와 D16/D26 도 근사하지 않고 담는다"),
     }
     # 전단 부호가 갈리는지 — 압축이 섞여 있으면 Nxy 만 뒤집어 한 번 더 푼다
     if nxy != 0.0 and (nx != 0.0 or ny != 0.0):
@@ -1335,8 +1352,8 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                 "multiplier": fm, "loads": {**_scaled(fm), "Nxy": -nxy * fm},
                 "mode": flip["positive"]["mode"],
                 "convergence_gap": flip["positive"]["convergence_gap"],
-                "meaning": "압축은 그대로 두고 **전단 부호만** 뒤집은 경우다 — D16/D26 이 있으면 "
-                           "이쪽이 더 약할 수 있다",
+                "meaning": "압축은 그대로 두고 **전단 부호만** 뒤집은 경우다 — D16/D26 이 있거나 "
+                           "두 방향 모두 한쪽 변만 고정이면 이쪽이 더 약할 수 있다",
             }
     cands = [data["critical"]["multiplier"]]
     if data.get("shear_sign_reversed"):
@@ -1346,9 +1363,11 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
     sign_cands = list(cands)
     spread = max(cands) / min(cands) if min(cands) > 0 else 1.0   # 부호만 본다
     if spread > RITZ_SIGN_SPREAD_WARN:
+        why = " · ".join((["D16/D26 굽힘-비틀림 커플링"] if twisted or not skew else [])
+                         + (["두 방향 모두 한쪽 변만 고정인 비대칭 경계"] if skew else []))
         warnings.append(item("W130", field="governing_multiplier",
                              detail=f"전단 **방향에 따라 임계값이 {spread:.3g}배 갈린다** "
-                                    f"(D16/D26 굽힘-비틀림 커플링). 전단 부호를 모르면 "
+                                    f"({why}). 전단 부호를 모르면 "
                                     f"governing_multiplier 를 쓸 것 — critical.multiplier 만 읽으면 "
                                     f"최대 {spread:.3g}배 비보수다"))
     if not res["converged"]:
@@ -1356,7 +1375,10 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                              detail=f"항수를 늘릴 때 값이 아직 {100*res['convergence_gap']:.2f}% "
                                     f"움직인다 — 수렴하지 않았다. Ritz 는 상계라 참값은 더 아래이고, "
                                     f"보고값은 그만큼 **비보수**다. D16/D26 이 크면 사인 기저가 "
-                                    f"비틀림 커플링을 잘 담지 못해 느리게 수렴한다"))
+                                    f"비틀림 커플링을 잘 담지 못해 느리게 수렴한다"
+                                    + ("" if simple else
+                                       " — 고정단이 낀 경계의 삼각 기저는 단순지지보다 느리게 "
+                                       "수렴한다(§24·§25)")))
     # 상한이 규칙을 잘랐다는 것만으로는 경고하지 않는다 — 지배 모드가 기저 안쪽에 넉넉히
     # 들어가 있으면 답은 맞다(종횡비 100 에서 모드 80/96, 수렴값과 정확히 일치했다).
     # **기저 끝을 밀 때** 비로소 담지 못한 모드가 있다는 뜻이다.
@@ -1376,10 +1398,9 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
         # **FSDT 를 넣는다**(§23). D16=D26=0 이면 전단 유연성이 Ritz 대각에만 들어가므로
         # 다시 풀어 **정확한** 값을 낸다 — 전단이 없을 때 buckling_ncr_fsdt 와 1e-16 일치.
         inv_a = 1.0 / units.FROM_SI[si.unit_system]["A"]
-        twisted = float(D_use[0, 2]) != 0.0 or float(D_use[1, 2]) != 0.0
         a55_si, a44_si = flex["A55"] * inv_a, flex["A44"] * inv_a
-        if clamped:
-            # 고정단 기저의 FSDT 는 넣지 않았다 — 회전(φ)도 고정단 기저로 전개해야 한다
+        if not simple:
+            # 고정단이 낀 기저의 FSDT 는 넣지 않았다 — 회전(φ)도 같은 경계의 기저로 전개해야 한다
             fs = None
         elif twisted:
             # 커플링이 회전(φ) 블록에서 모드를 묶으므로 **3MN 결합 풀이**다(§23.4)
@@ -1439,12 +1460,19 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                                 "전개해야 한다. 모드별 FSDT/CPT 강성비를 걸어 **보수 쪽으로만** "
                                 "쓴 지시값이다")
                                if clamped else
+                               ("혼합 경계 기저의 FSDT 는 넣지 않았다 — 회전(φ)도 같은 경계의 "
+                                "기저로 전개해야 한다. **단순지지** 모드의 FSDT/CPT 강성비를 "
+                                "지배 기저 번호에 건 지시값이라 정확한 풀이가 아니다")
+                               if not simple else
                                ("3MN 결합 풀이가 고유값을 찾지 못해 모드별 FSDT/CPT 강성비를 "
                                 "걸어 **보수 쪽으로만** 쓴 지시값이다")),
             }
         note = ("고정단 기저의 FSDT 는 담지 않았다 — transverse_shear_fsdt 는 강성비를 "
                 "걸어 보수 쪽으로만 쓴 지시값이다(exact: false)"
                 if clamped else
+                "혼합 경계 기저의 FSDT 는 담지 않았다 — transverse_shear_fsdt 는 단순지지 "
+                "모드의 강성비를 건 지시값이다(exact: false)"
+                if not simple else
                 "D16/D26 ≠ 0 이라 **3MN 결합 풀이**로 푼다 — 굽힘-비틀림 커플링이 회전(φ)의 "
                 "비틀림 곡률로 모드 사이를 묶어 모드별 축약이 성립하지 않는다(§23.4)"
                 if twisted else
@@ -1469,9 +1497,14 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                          include_debug=include_debug, t0=t0)
     return ENV.build(data=data, errors=[], warnings=warnings, payload=hash_payload,
                      unit_system=si.unit_system,
-                     assumptions_extra=["전단·조합하중 좌굴: 4변 단순지지 다항 이중사인 Ritz "
-                                        "(상계 — 비보수). 횡전단은 D16=D26=0 이면 "
-                                        "transverse_shear_fsdt 에 정확히 들어간다(§23)"],
+                     assumptions_extra=[("전단·조합하중 좌굴: 4변 단순지지 다항 이중사인 Ritz "
+                                         "(상계 — 비보수). 횡전단은 D16=D26=0 이면 "
+                                         "transverse_shear_fsdt 에 정확히 들어간다(§23)")
+                                        if simple else
+                                        (f"전단·조합하중 좌굴: 경계 {pairs[0] + pairs[1]}"
+                                         f"(x=0·x=Lx·y=0·y=Ly 순)를 정확히 만족하는 삼각 기저의 "
+                                         f"다항 Ritz (상계 — 비보수, §24·§25). 횡전단(FSDT)은 이 "
+                                         f"경계에서 지시값만 낸다(exact: false)")],
                      include_debug=include_debug, t0=t0)
 
 
@@ -1510,7 +1543,7 @@ def run_buckling(payload, panel, load_ratio: float = 0.0, applied_Nx=None,
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
     if loads is not None:
-        bad = _check_ritz_loads(loads, load_ratio, applied_Nx, boundary)
+        bad = _check_ritz_loads(loads, load_ratio, applied_Nx)
         if bad is not None:
             return ENV.build(data=None, errors=[bad], warnings=warnings, payload=payload,
                              unit_system=si.unit_system, include_debug=include_debug, t0=t0)
@@ -1552,12 +1585,13 @@ def run_buckling(payload, panel, load_ratio: float = 0.0, applied_Nx=None,
         warnings.append(item("W130", field="boundary",
                              detail="단순지지 외 경계는 폐형해가 없어 1항 Rayleigh–Ritz 로 푼다 — "
                                     "**상계**라 N_cr 을 과대평가한다. 등방 정사각 실측 오차: "
-                                    "CCCC +6.6%(k=10.74 vs 10.07), SSCC +11.6%(7.78 vs 6.97). "
-                                    "혼합 경계일수록 오차가 커진다. **4변 고정단(CCCC)이면 "
-                                    "loads={\"Nx\":…} 로 불러 다항 고정단 기저로 정확히 풀 수 "
-                                    "있다**(§24 — 실측 k=10.0767, 문헌 10.07). 혼합 경계는 아직 "
-                                    "기저가 없으니 boundary='SSSS' 값을 하한으로 함께 보아 참값을 "
-                                    "감쌀 것"))
+                                    "CCCC +6.6%(k=10.74 vs 10.07), CSCC +11.2%(8.99 vs 8.09), "
+                                    "SSCC +1.1%(7.78 vs 7.69) — 경계에 따라 +0.6%~+11.2% 다. "
+                                    "**4변 고정단(CCCC)이면 loads={\"Nx\":…} 로 불러 다항 고정단 "
+                                    "기저로 정확히 풀 수 있다**(§24 — 실측 k=10.0767, 문헌 10.07). "
+                                    "**혼합 경계도 같은 방법으로 푼다**(§25 — SSCC 실측 k=7.6931, "
+                                    "정확해 7.6913). 그 경로는 네 글자를 x=0·x=Lx·y=0·y=Ly 순서로 "
+                                    "읽으니 어느 변이 고정인지 그 순서로 적을 것"))
     f = units.FROM_SI[si.unit_system]
     data = {
         "N_cr": res["N_cr"] * f["A"],
@@ -2899,7 +2933,8 @@ def _shear_stability_gate(si, nx, ny, nxy, lx, ly, warnings, r_strength):
     warnings.append(item("W130", field="governing_mode.buckling",
                          detail="전단 좌굴 여유는 4변 단순지지·고전 판이론 기준이고 Ritz 상계라 "
                                 "비보수다. compute_buckling(loads=…) 로 수렴과 부호를 직접 "
-                                "확인할 것 — 고정단 전단은 아직 풀지 못한다(E100)"))
+                                "확인할 것 — 고정단·혼합 경계는 그 도구의 boundary 로 "
+                                "푼다(§24·§25)"))
     return gov
 
 
@@ -4172,7 +4207,7 @@ def run_required_scale(payload, panel, applied_Nx, target_margin: float = 1.0,
     if bp != ("SS", "SS"):
         warn.append(item("W130", field="boundary",
                          detail="단순지지 외 경계는 1항 Rayleigh–Ritz **상계**라 N_cr 을 "
-                                "과대평가한다(등방 정사각 실측 CCCC +6.6%, SSCC +11.6%). "
+                                "과대평가한다(등방 정사각 실측 CCCC +6.6%, CSCC +11.2%, SSCC +1.1%). "
                                 "필요 배율은 그만큼 **과소** 산출된다 — boundary='SSSS' 로도 "
                                 "풀어 두 값을 감쌀 것"))
     warn.append(item("W130", field="required_scale",

@@ -48,7 +48,7 @@ def test_pure_shear_is_not_silent():
     assert g["margins"]["buckling"] < 1.0 < g["margins"]["strength"]
     msgs = " ".join(w["message"] for w in r["warnings"])
     assert "좌굴이 지배한다" in msgs
-    # 더 이상 "전단 좌굴을 풀지 못한다" 고 말하지 않는다 (고정단 전단을 못 푼다는 말은 참이다)
+    # 더 이상 "전단 좌굴을 풀지 못한다" 고 말하지 않는다 (고정단·혼합 경계 전단도 §24·§25 로 푼다)
     assert "전단 좌굴을 풀지 못" not in msgs and "외부 해석" not in msgs
 
 

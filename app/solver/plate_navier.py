@@ -268,6 +268,34 @@ def normalize_boundary(boundary: str) -> tuple[str, str] | None:
     return px, py
 
 
+# 변의 **순서**까지 지키는 변 쌍 — 다항 Ritz(`loads`) 경로가 쓴다 (계획서 §25)
+EDGE_PAIRS = ("SS", "CC", "CS", "SC")
+
+
+def ordered_boundary(boundary: str) -> tuple[str, str] | None:
+    """boundary 문자열 → (x변 쌍, y변 쌍). **뒤집힌 표기를 접지 않는다.** 알 수 없으면 None.
+
+    4글자는 차례로 x=0 · x=Lx · y=0 · y=Ly 변이다. `normalize_boundary` 는 **축마다** SC 를
+    CS 로 접는데, 1항 Ritz 는 D16/D26 과 전단을 보지 않아 거울상이 같은 답이라 그래도 된다.
+    **한 축 거울상은 Nxy·D16·D26 의 부호를 뒤집는다.** 두 축을 함께 뒤집으면(180° 회전) 부호가
+    되돌아와 같은 판이므로 CSSS≡SCSS 다. 순서가 값을 가르는 것은 **두 방향 모두 한쪽만 고정**인
+    네 코드뿐이다 — CSCS≡SCSC 와 CSSC≡SCCS 는 서로 다른 판인데 축마다 접으면 하나가 된다.
+    실측으로 등방 정사각 CSCS 의 전단 좌굴계수가 방향에 따라 11.72 와 11.90 으로 갈리고,
+    CSSC 에서는 두 값이 자리를 바꾼다.
+
+    받아들이는 문자열은 `normalize_boundary` 와 **같다** — 여기서 None 이면 거기서도 None 이다.
+    """
+    if not isinstance(boundary, str):
+        return None
+    code = BOUNDARY_ALIAS.get(boundary, boundary).upper()
+    if len(code) != 4:
+        return None
+    px, py = code[:2], code[2:]
+    if px not in EDGE_PAIRS or py not in EDGE_PAIRS:
+        return None
+    return px, py
+
+
 def _char_eq(pair: str, lam: float) -> float:
     """보 특성방정식 f(λ)=0. 1/cosh 형태로 써서 오버플로를 피한다."""
     sech = 0.0 if lam > 700.0 else 1.0 / math.cosh(lam)

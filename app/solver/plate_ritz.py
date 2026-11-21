@@ -284,12 +284,32 @@ def fsdt_coupled_multiplier(Dm: np.ndarray, a55: float, a44: float, a: float, b:
 # 먼다**(1항 Ritz 와 같은 실패다).
 BASIS_SIMPLE = "simply_supported"
 BASIS_CLAMPED = "clamped"
+# ── 혼합 경계 기저 (계획서 §25) ─────────────────────────────────────────────
+# 한끝 고정·한끝 단순지지는 **반홀수 조화**다. 고정 끝에서 w=0·w′=0, 단순지지 끝에서
+# w=0·w″=0 을 항마다 만족한다.
+#     고정(0)–단순(L):  cos((2m−1)πx/2L) − cos((2m+1)πx/2L)
+#     단순(0)–고정(L):  sin((2m−1)πx/2L) + sin((2m+1)πx/2L)
+# 둘은 x → L−x 로 서로 겹친다((−1)^(m−1) 배). **한 축 거울상은 Nxy·D16·D26 의 부호를
+# 뒤집는다** — 그래서 두 방향 모두 한쪽만 고정이면 어느 끝이 고정인지가 답을 바꾸고
+# (CSCS ≠ CSSC), 둘을 한 기저로 접지 않는다. 두 축을 함께 뒤집는 것은 180° 회전이라 같은
+# 판이다(CSSS ≡ SCSS) — S·C 16종은 서로 다른 판 10개다.
+# 보 고유함수(cosh·sinh)를 쓰지 않은 까닭 — 고차에서 cosh 가 자리를 잃고 적분에 구적이
+# 필요하다. 반홀수 조화는 적분이 전부 닫힌 꼴이다.
+BASIS_CLAMPED_SIMPLE = "clamped_simple"
+BASIS_SIMPLE_CLAMPED = "simple_clamped"
+# 변 쌍(앞 글자 = 좌표 0 쪽 변) → 그 축의 기저
+PAIR_BASIS = {"SS": BASIS_SIMPLE, "CC": BASIS_CLAMPED,
+              "CS": BASIS_CLAMPED_SIMPLE, "SC": BASIS_SIMPLE_CLAMPED}
 
 
-def _harmonics(m: int, basis: str) -> tuple[tuple[float, int, str], ...]:
-    """기저 함수를 (계수, 조화수, sin|cos) 합으로 돌려준다."""
+def _harmonics(m: int, basis: str) -> tuple[tuple[float, float, str], ...]:
+    """기저 함수를 (계수, 조화수, sin|cos) 합으로 돌려준다. 조화수 h 의 파수는 hπ/L 이다."""
     if basis == BASIS_CLAMPED:
         return ((1.0, m - 1, "cos"), (-1.0, m + 1, "cos"))
+    if basis == BASIS_CLAMPED_SIMPLE:
+        return ((1.0, m - 0.5, "cos"), (-1.0, m + 0.5, "cos"))
+    if basis == BASIS_SIMPLE_CLAMPED:
+        return ((1.0, m - 0.5, "sin"), (1.0, m + 0.5, "sin"))
     return ((1.0, m, "sin"),)
 
 
@@ -303,21 +323,34 @@ def _derive(coeff: float, k: float, kind: str, order: int) -> tuple[float, str]:
     return coeff, kind
 
 
-def _int_cc(i: int, j: int, length: float) -> float:
+def _int_cc(i: float, j: float, length: float) -> float:
     if i == j == 0:
         return length
     return length / 2.0 if i == j else 0.0
 
 
-def _int_ss(i: int, j: int, length: float) -> float:
+def _int_ss(i: float, j: float, length: float) -> float:
     return length / 2.0 if (i == j and i > 0) else 0.0
 
 
-def _int_sc(i: int, j: int, length: float) -> float:
-    """∫₀^L sin(iπx/L)cos(jπx/L)dx — i+j 가 홀수일 때만 살아난다."""
-    if i == 0 or (i + j) % 2 == 0:
+def _int_sc(i: float, j: float, length: float) -> float:
+    """∫₀^L sin(iπx/L)cos(jπx/L)dx = (L/2π)·[(1−cos sπ)/s + (1−cos dπ)/d],  s=i+j, d=i−j.
+
+    한 축의 조화수는 전부 정수이거나 전부 반홀수라 s·d 는 언제나 정수다.
+    **정수 조화**(SS·CC)는 s·d 의 홀짝이 같다 — 둘 다 살거나 둘 다 죽는다 → (L/π)·2i/(i²−j²).
+    **반홀수 조화**(CS·SC)는 홀짝이 다르다 — 언제나 **하나만** 산다 → (L/π)/s 또는 (L/π)/d.
+    정수 쪽은 §24 의 식을 글자 그대로 남겼다 — 기존 행렬이 비트까지 같아야 하기 때문이다.
+    """
+    if i == 0:
         return 0.0
-    return (length / np.pi) * 2.0 * i / (i * i - j * j)
+    s, d = int(round(i + j)), int(round(i - j))
+    if s % 2 and d % 2:
+        return (length / np.pi) * 2.0 * i / (i * i - j * j)
+    if s % 2:
+        return (length / np.pi) / s
+    if d % 2:
+        return (length / np.pi) / d
+    return 0.0
 
 
 def _pair(hm, hp, length: float, d_m: int, d_p: int) -> float:
@@ -352,18 +385,22 @@ def _axis_matrices(terms: int, length: float, basis: str) -> dict[tuple[int, int
 
 def basis_matrices(Dm: np.ndarray, a: float, b: float, m_terms: int, n_terms: int,
                    nx: float, ny: float, nxy: float,
-                   basis: str) -> tuple[np.ndarray, np.ndarray]:
-    """일반 기저(단순지지·고정단)의 CPT 강성·기하 행렬.
+                   basis: str | tuple[str, str]) -> tuple[np.ndarray, np.ndarray]:
+    """일반 기저(단순지지·고정단·혼합)의 CPT 강성·기하 행렬.
 
     기저를 바꿔도 조립은 같다 — 1차원 적분 행렬의 Kronecker 곱이다. 단순지지 기저로 부르면
     §22 의 `stiffness`/`geometric` 과 **같은 값**이 나온다(시험이 그것을 본다). 그래서 고정단을
     위해 물리를 다시 쓰지 않는다.
+
+    `basis` 를 `(x축 기저, y축 기저)` 로 주면 **축마다 다른 기저**를 쓴다(§25) — 조립이 기저를
+    모르므로 혼합 경계가 따로 물리를 갖지 않는다. 문자열 하나면 두 축에 같은 기저다.
     """
     d11, d12, d16 = float(Dm[0, 0]), float(Dm[0, 1]), float(Dm[0, 2])
     d22, d26 = float(Dm[1, 1]), float(Dm[1, 2])
     d66 = float(Dm[2, 2])
-    ax = _axis_matrices(m_terms, a, basis)
-    by = _axis_matrices(n_terms, b, basis)
+    basis_x, basis_y = (basis, basis) if isinstance(basis, str) else basis
+    ax = _axis_matrices(m_terms, a, basis_x)
+    by = _axis_matrices(n_terms, b, basis_y)
     k = (d11 * np.kron(ax[(2, 2)], by[(0, 0)])
          + d22 * np.kron(ax[(0, 0)], by[(2, 2)])
          + d12 * (np.kron(ax[(2, 0)], by[(2, 0)].T)
@@ -386,14 +423,29 @@ def clamped_multiplier(Dm: np.ndarray, a: float, b: float,
     Ritz 상계라 참값은 이 아래), 고정단 무한띠 전단 k_s → 9.06(문헌 8.98).
     현재 1항 Ritz 경로는 압축 k=10.74 로 **+6.6% 비보수**였다.
     """
+    return basis_multiplier(Dm, a, b, nx, ny, nxy, BASIS_CLAMPED)
+
+
+def basis_multiplier(Dm: np.ndarray, a: float, b: float,
+                     nx: float, ny: float, nxy: float,
+                     basis: str | tuple[str, str]) -> dict | None:
+    """일반 기저의 다항 Ritz 좌굴 배수 — 두 격자로 수렴까지 낸다 (§24·§25).
+
+    `basis` 는 `(x축 기저, y축 기저)` 다 — `PAIR_BASIS` 가 변 쌍(SS·CC·CS·SC)을 기저로 옮긴다.
+    검증(§25) — 한 축이 단순지지면 Lévy 분리가 되어 **정해**가 있다: 등방 정사각에서 하중변
+    고정 k=6.7432, 비하중변 고정 7.6913, 한 변만 고정 4.8471·5.7402 를 선점법 정해와 맞댔다.
+    전단과 비등방은 정해가 없어 **다른 기저**(다항식)의 Ritz 와 맞댔다 — 두 기저가 같은
+    버그를 나눠 갖지 않는다.
+    """
     m_c, n_c = term_counts(a, b, RITZ_TERMS_BASE)
     m_f, n_f = term_counts(a, b, RITZ_PROBE_BASE)
     res: dict = {"terms": [int(m_f), int(n_f)], "terms_coarse": [int(m_c), int(n_c)],
-                 "dof": int(m_f * n_f), "bound": "upper", "basis": BASIS_CLAMPED,
+                 "dof": int(m_f * n_f), "bound": "upper",
+                 "basis": basis if isinstance(basis, str) else list(basis),
                  "truncated": bool(max(m_f, n_f) >= RITZ_TERMS_CAP)}
     got: dict = {}
     for tag, (mt, nt) in (("coarse", (m_c, n_c)), ("fine", (m_f, n_f))):
-        k, g = basis_matrices(Dm, a, b, mt, nt, nx, ny, nxy, BASIS_CLAMPED)
+        k, g = basis_matrices(Dm, a, b, mt, nt, nx, ny, nxy, basis)
         sol = _solve_pencil(k, g)
         if sol is None:
             return None

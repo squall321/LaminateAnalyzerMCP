@@ -578,9 +578,12 @@ def test_coupled_solve_agrees_with_the_diagonal_method_without_twist(loads):
 
 def test_coupled_term_counts_respect_the_dof_cap():
     for a, b in ((300.0, 200.0), (5000.0, 100.0), (20000.0, 50.0)):
-        m, n = R.fsdt_term_counts(a, b, R.RITZ_PROBE_BASE)
-        assert 3 * m * n <= R.RITZ_FSDT_DOF_CAP
-        assert m >= R.RITZ_FSDT_TERMS_FLOOR and n >= R.RITZ_FSDT_TERMS_FLOOR
+        coarse, fine, limited = R.fsdt_term_counts(ANI, a, b)
+        assert 3 * fine[0] * fine[1] <= R.RITZ_FSDT_DOF_CAP
+        assert min(fine) >= R.RITZ_FSDT_TERMS_FLOOR
+        # 거친 격자는 조밀 격자에 **품긴다** — 그래야 두 값의 차이가 수렴 간격이다
+        assert coarse[0] <= fine[0] and coarse[1] <= fine[1]
+        assert limited is (a / b > 2.0)
 
 
 # ── §24 고정단 기저 (CCCC) ───────────────────────────────────────────────────
@@ -1597,3 +1600,79 @@ def test_long_ninety_degree_plate_matches_its_mirror(loads):
     assert fa["converged"] is True and fa["multiplier"] <= a["critical"]["multiplier"]
     assert a["governing_multiplier"]["value"] == pytest.approx(
         b["governing_multiplier"]["value"], rel=1e-12)
+
+
+# ── 항수 규칙 — 유효 종횡비 × 긴 변 구속 (§22.9) ─────────────────────────────────
+# 기하 종횡비만 보던 규칙은 반파가 촘촘한 긴 판에서 지배 모드를 놓쳤다. 놓친 Ritz 값은 상계라
+# 높게(비보수) 나오고, 두 격자가 긴 방향 항수를 같이 쓰면 수렴 간격도 그것을 보지 못했다.
+ORT3 = np.array([[1.0, 0.3, 0.0], [0.3, 30.0, 0.0], [0.0, 0.0, 0.5]])     # D22/D11 = 30
+
+
+def _navier_ss_nx(Dm, a, b, mmax=400):
+    """직교이방 4변 단순지지 1축 압축의 닫힌 해 — 반파 m 에 대한 최소(n = 1)."""
+    al = np.arange(1, mmax + 1) * np.pi / a
+    be = np.pi / b
+    return float(np.min((Dm[0, 0] * al ** 4 + 2 * (Dm[0, 1] + 2 * Dm[2, 2]) * al ** 2 * be ** 2
+                         + Dm[1, 1] * be ** 4) / al ** 2))
+
+
+def test_long_orthotropic_plate_finds_the_closed_form():
+    """D22/D11 = 30 · a/b = 16 — 반파가 37개다. 옛 규칙의 23항으로는 189.34(+41.5%)였다."""
+    r = R.buckling_multiplier(ORT3, 16.0, 1.0, 1.0, 0.0, 0.0)
+    assert r["positive"]["multiplier"] == pytest.approx(_navier_ss_nx(ORT3, 16.0, 1.0), rel=1e-9)
+    assert r["positive"]["multiplier"] == pytest.approx(133.808055, rel=1e-8)
+    assert r["terms"] == [79, 18] and r["terms_coarse"] == [53, 12]
+
+
+@pytest.mark.parametrize("a", [16.0, 24.0])
+def test_long_plate_with_clamped_long_edges_finds_the_levy_solution(a):
+    """긴 변이 고정이면 반파가 1.5배 더 들어간다 — 옛 규칙은 +185% · +193% 였다(비보수)."""
+    swapped = np.array([[ORT3[1, 1], ORT3[0, 1], 0.0], [ORT3[0, 1], ORT3[0, 0], 0.0],
+                        [0.0, 0.0, ORT3[2, 2]]])
+    exact, n_waves = ORA.levy_min(swapped, 1.0, a, "CC", 0.0, 1.0, nmax=100)
+    assert n_waves > 50                                       # 정말로 촘촘한 판이다
+    r = R.basis_multiplier(ORT3, a, 1.0, 1.0, 0.0, 0.0, (R.BASIS_SIMPLE, R.BASIS_CLAMPED))
+    got = r["positive"]["multiplier"]
+    assert exact <= got <= exact * (1.0 + 2.0e-4)             # Ritz 는 상계다
+    assert r["positive"]["mode_at_basis_edge"] is False
+
+
+def test_term_counts_follow_the_effective_aspect_ratio_and_edge_restraint():
+    assert R.term_counts(16.0, 1.0, R.RITZ_TERMS_BASE, ORT3) == (53, 12)
+    assert R.term_counts(16.0, 1.0, R.RITZ_PROBE_BASE, ORT3) == (79, 18)
+    clamped = (R.BASIS_SIMPLE, R.BASIS_CLAMPED)               # 긴 변(y 쌍)이 고정
+    assert R.term_counts(24.0, 1.0, R.RITZ_TERMS_BASE, ISO, clamped) == (51, 12)
+    assert R.term_counts(24.0, 1.0, R.RITZ_PROBE_BASE, ISO, clamped) == (76, 18)
+    # 짧은 변의 구속은 긴 방향 반파장을 바꾸지 않는다
+    assert R.term_counts(24.0, 1.0, R.RITZ_TERMS_BASE, ISO, (R.BASIS_CLAMPED, R.BASIS_SIMPLE)) \
+        == R.term_counts(24.0, 1.0, R.RITZ_TERMS_BASE, ISO)
+
+
+@pytest.mark.parametrize("Dm", [ISO, ORT, ORT3, ANI], ids=["iso", "ort", "ort3", "ani"])
+def test_term_counts_never_drop_below_the_geometric_rule(Dm):
+    """고친 기저가 고치기 전 기저를 품는다 — 그래서 값은 내려가기만 한다(Ritz 상계)."""
+    for a, b in ((1.0, 1.0), (3.0, 1.0), (1.0, 7.0), (16.0, 1.0), (1.0, 40.0), (500.0, 1.0)):
+        for base in (R.RITZ_TERMS_BASE, R.RITZ_PROBE_BASE):
+            old = R.term_counts(a, b, base)
+            for basis in (None, (R.BASIS_CLAMPED, R.BASIS_CLAMPED_SIMPLE)):
+                new = R.term_counts(a, b, base, Dm, basis)
+                assert new[0] >= old[0] and new[1] >= old[1], (a, b, base, basis)
+
+
+def test_fine_grid_is_finer_in_the_long_direction_too():
+    """두 격자가 긴 방향 항수를 같이 쓰면 그 방향의 비수렴이 간격에 보이지 않는다."""
+    m_c, n_c = R.term_counts(20.0, 1.0, R.RITZ_TERMS_BASE)
+    m_f, n_f = R.term_counts(20.0, 1.0, R.RITZ_PROBE_BASE)
+    assert (m_c, n_c) == (28, 12) and (m_f, n_f) == (42, 18)
+
+
+def test_coupled_grid_keeps_the_long_direction_when_the_cap_bites():
+    """자유도 상한이 걸리면 긴 방향은 지배 모드를 담을 만큼 남긴다 — 두 변을 같은 비율로 줄이던
+    규칙은 [75/−75/75] a/b = 36 압축에서 +18% 였다."""
+    for a in (24.0, 36.0, 64.0, 100.0):
+        coarse, fine, limited = R.fsdt_term_counts(ANI, a, 1.0)
+        assert limited is True and 3 * fine[0] * fine[1] <= R.RITZ_FSDT_DOF_CAP
+        need = min(R.RITZ_TERMS_CAP, int(np.ceil(R.RITZ_FSDT_TERMS_PER_AR * a
+                                                   * (ANI[1, 1] / ANI[0, 0]) ** 0.25)))
+        assert fine[0] >= min(need, R.term_counts(a, 1.0, R.RITZ_PROBE_BASE, ANI)[0])
+        assert coarse[0] <= fine[0] and coarse[1] < fine[1]

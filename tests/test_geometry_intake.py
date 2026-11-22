@@ -807,8 +807,9 @@ def test_live_chain_runs_to_shear_buckling():
     assert axial["data"]["N_cr"] > 0
     shear = srv.compute_buckling(d["laminate"], d["panel"], loads={"Nxy": 1.0})
     conv = shear["data"]["convergence"]
-    # 종횡비 18.6 이면 항수 규칙이 ceil(1.4 × 18.6) = 27 을 준다
-    assert conv["terms"][0] == 27
+    # 종횡비 18.6 이면 항수 규칙이 거친 격자에 ceil(1.4 × 18.6) = 27, 조밀 격자에 그 1.5배인
+    # ceil(2.1 × 18.6) = 40 을 준다 — 조밀 격자는 긴 방향도 1.5배다(§22.9)
+    assert conv["terms_coarse"][0] == 27 and conv["terms"][0] == 40
     assert conv["converged"] is True and conv["truncated"] is False
 
 

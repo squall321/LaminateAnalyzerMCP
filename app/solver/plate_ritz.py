@@ -36,15 +36,19 @@ import numpy as np
 
 # 각 방향 최소 항수 — 정사각 전단에서 0.003% (N=6 은 0.075%)
 RITZ_TERMS_BASE = 12
-# 변 길이에 비례해 늘린다 — a/b=20 에서 M=12 는 +12.5%, a/b=40 에서 +80.6% (전부 비보수)
+# 변 길이에 비례해 늘린다 — a/b=20 에서 M=12 는 +12.5%, a/b=40 에서 +80.6% (전부 비보수).
+# 길이는 기하 종횡비가 아니라 **유효 종횡비 × 변 쌍 계수**로 잰다(`term_counts`, §22.9).
 RITZ_TERMS_PER_AR = 1.4
 # 상한 (결정론·유한 시간). 이 상한이 걸리면 절단 경고를 낸다.
 # **실측으로 골랐다** — 전단 좌굴의 지배 모드 지수는 대체로 0.8·(a/b) 다(a/b=60→48,
 # 100→80, 200→160). 96 이면 a/b≈120 까지 참 모드를 담는다. 그 밖에서는 과대평가가 남고
 # 실측으로 a/b=200 에서 +17.4% 다(상한 64 였을 때는 +55.8%). 비용은 작다 —
 # 최대 격자 1728 DOF 에서 eigh 349ms(단일 스레드 실측).
+# 위 숫자는 **등방·4변 단순지지** 것이다. 일반으로는 a/b 자리에 유효 종횡비 × 변 쌍 계수가
+# 들어가고(§22.9), 압축의 지배 지수는 그 곱의 1배쯤이라 상한이 더 일찍 걸린다.
 RITZ_TERMS_CAP = 96
-# 수렴 확인용 조밀 격자의 최소 항수 (기본 격자의 1.5배)
+# 수렴 확인용 조밀 격자의 최소 항수 (기본 격자의 1.5배). 조밀 격자는 **어느 방향이든**
+# 1.5배다 — 긴 방향 항수가 두 격자에서 같으면 간격이 그 방향의 비수렴을 보지 못한다(§22.9).
 RITZ_PROBE_BASE = 18
 # 두 격자 차이가 이 비율을 넘으면 수렴하지 않은 것으로 보고한다.
 # **실측으로 골랐다** — 등방·직교이방 간격 5e-5~3.6e-4, 비등방(D16≠0) 2.5e-3~4.6e-3 이다.
@@ -103,11 +107,30 @@ def fsdt_mode_stiffness(Dm: np.ndarray, a55: float, a44: float,
     return num / den
 
 
-def term_counts(a: float, b: float, base: int = RITZ_TERMS_BASE) -> tuple[int, int]:
-    """각 변에 쓸 항수. 긴 변일수록 반파장이 여러 개 들어가므로 길이에 비례해 준다."""
+def term_counts(a: float, b: float, base: int = RITZ_TERMS_BASE,
+                Dm: np.ndarray | None = None,
+                basis: tuple[str, str] | None = None) -> tuple[int, int]:
+    """각 변에 쓸 항수 — 그 방향에 들어가는 **반파 수**에 비례해 준다 (§22.9).
+
+    반파 수는 기하 종횡비가 아니라 **유효 종횡비** (a/b)·(D22/D11)^¼ 을 따르고, 긴 변이
+    고정이면 반파장이 더 짧다(`BASIS_WAVES`). 기하 종횡비만 보던 규칙은 D22≫D11 인 긴 판과
+    긴 변이 고정인 긴 판에서 지배 모드를 놓쳤다 — D22/D11=30 인 a/b=16 압축이 +41.5%,
+    같은 재료 긴 변 고정 a/b=24 가 +193% 였다(비보수). `Dm`·`basis` 를 주지 않으면 등방·
+    단순지지로 본다. 항수는 기하 규칙보다 **줄지 않는다** — 유효 종횡비가 더 작으면 기하
+    종횡비를 쓴다. 그래서 고친 뒤의 기저가 고치기 전 기저를 품고, 값은 내려가기만 한다.
+    """
     s = min(a, b)
-    m = min(RITZ_TERMS_CAP, max(base, int(np.ceil(RITZ_TERMS_PER_AR * a / s))))
-    n = min(RITZ_TERMS_CAP, max(base, int(np.ceil(RITZ_TERMS_PER_AR * b / s))))
+    rx, ry = a / s, b / s
+    if Dm is not None:
+        ae, be = a / float(Dm[0, 0]) ** 0.25, b / float(Dm[1, 1]) ** 0.25
+        se = min(ae, be)
+        rx, ry = max(rx, ae / se), max(ry, be / se)
+    if basis is not None:
+        # 한 방향의 반파장은 **그 방향에 나란한 변**(다른 축의 변 쌍)의 구속이 정한다
+        rx, ry = rx * BASIS_WAVES[basis[1]], ry * BASIS_WAVES[basis[0]]
+    per = RITZ_TERMS_PER_AR * base / RITZ_TERMS_BASE
+    m = min(RITZ_TERMS_CAP, max(base, int(np.ceil(per * rx))))
+    n = min(RITZ_TERMS_CAP, max(base, int(np.ceil(per * ry))))
     return m, n
 
 
@@ -180,20 +203,42 @@ def geometric(a: float, b: float, m_terms: int, n_terms: int,
 
 
 # 3장(w·φx·φy) 결합 풀이의 자유도 상한 — 비용이 (3MN)³ 으로 자란다.
-# 2400 이면 eigh 가 단일 스레드 0.3초쯤이다(실측). 넘으면 기저를 줄이고 수렴 간격으로 알린다.
+# 2400 이면 한 번 푸는 데 단일 스레드 1.5~2.3초다(실측, §22.9 — 처음 적은 "0.3초쯤" 은
+# 틀린 숫자였다). 넘으면 기저를 줄이고 `truncated` 와 수렴 간격으로 알린다.
 RITZ_FSDT_DOF_CAP = 2400
 RITZ_FSDT_TERMS_FLOOR = 6
+# 상한이 걸렸을 때 긴 방향에 남기는 항수 — 유효 종횡비 1 마다. **실측으로 골랐다**(§22.9).
+# 비틀림은 반파장을 줄인다 — [45/−45/45] 압축의 지배 지수가 유효 종횡비의 1.12~1.17배였다.
+# 1.1 이면 그 모드를 놓쳐 +0.7%, 1.4 면 짧은 방향이 굶어 +1.4% 다(각적층 6종 × 종횡비
+# 24~100, 같은 예산에서 가장 낮은 값 대비). 1.15~1.25 는 모두 +0.52% 안이다.
+RITZ_FSDT_TERMS_PER_AR = 1.25
 
 
-def fsdt_term_counts(a: float, b: float, base: int = RITZ_TERMS_BASE) -> tuple[int, int]:
-    """3장 결합 풀이용 항수 — 자유도 상한에 맞춰 줄인다(결정론)."""
-    m, n = term_counts(a, b, base)
-    dof = 3 * m * n
-    if dof <= RITZ_FSDT_DOF_CAP:
-        return m, n
-    f = (RITZ_FSDT_DOF_CAP / dof) ** 0.5
-    return (max(RITZ_FSDT_TERMS_FLOOR, int(m * f)),
-            max(RITZ_FSDT_TERMS_FLOOR, int(n * f)))
+def fsdt_term_counts(Dm: np.ndarray, a: float, b: float
+                     ) -> tuple[tuple[int, int], tuple[int, int], bool]:
+    """3장 결합 풀이의 (거친 격자, 조밀 격자, 상한이 걸렸는가) — 결정론 (§22.9).
+
+    상한이 걸리면 **긴 방향은 지배 모드를 담을 만큼만** 남기고 나머지를 짧은 방향에 준다.
+    비틀림 적층의 오차는 짧은 방향 항수가 지배하는데(1/N 꼴로 느리게 준다), 긴 방향은
+    모드를 담고 나면 더 줘도 값이 거의 안 움직인다. 두 변을 같은 비율로 줄이던 규칙은
+    긴 방향이 먼저 모자라 모드를 놓쳤다 — [60/−60/60] a/b=36 압축 +3.6%, [75/−75/75] +18%.
+    거친 격자는 조밀 격자에 **품기게** 잡는다 — 그래야 두 값의 차이가 수렴 간격이다.
+    """
+    coarse = term_counts(a, b, RITZ_TERMS_BASE, Dm)
+    fine = term_counts(a, b, RITZ_PROBE_BASE, Dm)
+    budget = RITZ_FSDT_DOF_CAP // 3
+    if fine[0] * fine[1] <= budget:
+        return coarse, fine, False
+    i = 0 if fine[0] >= fine[1] else 1          # 긴 방향
+    j = 1 - i
+    eff = (a / float(Dm[0, 0]) ** 0.25, b / float(Dm[1, 1]) ** 0.25)
+    need = min(RITZ_TERMS_CAP, int(np.ceil(RITZ_FSDT_TERMS_PER_AR * eff[i] / eff[j])))
+    f, c = [0, 0], [0, 0]
+    f[j] = max(RITZ_FSDT_TERMS_FLOOR, min(fine[j], budget // need))
+    f[i] = min(fine[i], budget // f[j])
+    c[i] = min(coarse[i], f[i])
+    c[j] = min(coarse[j], -(-2 * f[j] // 3))    # 짧은 방향은 조밀 격자의 2/3 (올림)
+    return (c[0], c[1]), (f[0], f[1]), True
 
 
 def fsdt_full_matrices(Dm: np.ndarray, a55: float, a44: float, a: float, b: float,
@@ -255,8 +300,7 @@ def fsdt_coupled_multiplier(Dm: np.ndarray, a55: float, a44: float, a: float, b:
     조밀 격자에 좌굴 고유값이 없으면 None 이다. 거친 격자만 없으면 `buckling_multiplier` 와
     같은 약속으로 `multiplier_coarse` 를 비우고 간격을 1.0 으로 적는다(§22.10).
     """
-    m_c, n_c = fsdt_term_counts(a, b, RITZ_TERMS_BASE)
-    m_f, n_f = fsdt_term_counts(a, b, RITZ_PROBE_BASE)
+    (m_c, n_c), (m_f, n_f), limited = fsdt_term_counts(Dm, a, b)
     out: dict = {"terms": [int(m_f), int(n_f)], "terms_coarse": [int(m_c), int(n_c)],
                  "dof": int(3 * m_f * n_f), "bound": "upper"}
     vals = {}
@@ -286,7 +330,8 @@ def fsdt_coupled_multiplier(Dm: np.ndarray, a55: float, a44: float, a: float, b:
         "converged": bool(gap <= RITZ_CONVERGENCE_WARN),
         "mode_at_basis_edge": bool(mode_f[0] >= RITZ_EDGE_FRACTION * mt_f
                                    or mode_f[1] >= RITZ_EDGE_FRACTION * nt_f),
-        "truncated": bool(3 * mt_f * nt_f >= RITZ_FSDT_DOF_CAP),
+        # 자유도 상한이 조밀 격자를 줄였는가 — 줄였으면 값은 수렴한 것이 아니다
+        "truncated": limited,
     })
     return out
 
@@ -314,6 +359,12 @@ BASIS_SIMPLE_CLAMPED = "simple_clamped"
 # 변 쌍(앞 글자 = 좌표 0 쪽 변) → 그 축의 기저
 PAIR_BASIS = {"SS": BASIS_SIMPLE, "CC": BASIS_CLAMPED,
               "CS": BASIS_CLAMPED_SIMPLE, "SC": BASIS_SIMPLE_CLAMPED}
+# 긴 변의 구속이 줄이는 반파장 — 그만큼 반파가 더 들어간다(`term_counts`, §22.9).
+# 등방 긴 띠 압축의 반파장이 양변 단순 b, 한 변 고정 0.79b, 양변 고정 0.66b 다
+# (좌굴 계수 4.00·5.41·6.97 의 자리). 역수 1.27·1.51 을 내림해 쓴다 — 조밀 격자가 1.5배라
+# 모자라지 않는다(실측 — 곱이 96 까지일 때 Lévy 정해 대비 최대 +3.4e-4).
+BASIS_WAVES = {BASIS_SIMPLE: 1.0, BASIS_CLAMPED_SIMPLE: 1.25,
+               BASIS_SIMPLE_CLAMPED: 1.25, BASIS_CLAMPED: 1.5}
 
 
 def _harmonics(m: int, basis: str) -> tuple[tuple[float, float, str], ...]:
@@ -451,8 +502,9 @@ def basis_multiplier(Dm: np.ndarray, a: float, b: float,
     전단과 비등방은 정해가 없어 **다른 기저**(다항식)의 Ritz 와 맞댔다 — 두 기저가 같은
     버그를 나눠 갖지 않는다.
     """
-    m_c, n_c = term_counts(a, b, RITZ_TERMS_BASE)
-    m_f, n_f = term_counts(a, b, RITZ_PROBE_BASE)
+    axes = (basis, basis) if isinstance(basis, str) else tuple(basis)
+    m_c, n_c = term_counts(a, b, RITZ_TERMS_BASE, Dm, axes)
+    m_f, n_f = term_counts(a, b, RITZ_PROBE_BASE, Dm, axes)
     res: dict = {"terms": [int(m_f), int(n_f)], "terms_coarse": [int(m_c), int(n_c)],
                  "dof": int(m_f * n_f), "bound": "upper",
                  "basis": basis if isinstance(basis, str) else list(basis),
@@ -569,8 +621,8 @@ def buckling_multiplier(Dm: np.ndarray, a: float, b: float,
     자리는 그 가지의 `convergence_gap` 을 읽어야 한다 — 압축에 전단을 조금 섞으면 반대 가지는
     인장이 지배하는 다른 하중 경우라, 그쪽 사정이 주어진 가지의 답을 가린다(§22.10).
     """
-    m_c, n_c = term_counts(a, b, RITZ_TERMS_BASE)
-    m_f, n_f = term_counts(a, b, RITZ_PROBE_BASE)
+    m_c, n_c = term_counts(a, b, RITZ_TERMS_BASE, Dm)
+    m_f, n_f = term_counts(a, b, RITZ_PROBE_BASE, Dm)
     coarse = critical_multiplier(Dm, a, b, nx, ny, nxy, m_c, n_c,
                                  transverse_shear=transverse_shear)
     fine = critical_multiplier(Dm, a, b, nx, ny, nxy, m_f, n_f,

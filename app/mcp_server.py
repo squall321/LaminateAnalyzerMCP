@@ -598,12 +598,12 @@ def compute_natural_frequencies(
 
     전 ply에 밀도(rho)가 필요하다. panel = {"Lx","Ly"}. NVH·공진 회피 1차 판단용.
     **boundary**: "simply_supported"(기본) | "clamped" | S·C 4글자 코드(예: "CCSS" —
-    앞 두 글자가 x변, 뒤 두 글자가 y변). 진동수는 정확도가 좋다 — 등방 정사각 1차 모드에서
-    CCCC 비 1.829(문헌 1.83)이지만 CSCS 는 +9.0% 오차다. 자유변(F)은 거부한다.
+    앞 두 글자가 x변, 뒤 두 글자가 y변). 진동수는 정확도가 좋다 — 1항 근사가 수렴값보다
+    1~6차에서 +0.8% 안으로 높다(등방 정사각 CCCC 1차 비 1.8293 대 1.8230). 자유변(F)은 거부한다.
     전 ply에 loss_factor(η)가 있으면 모달 감쇠(MSE법)와 Q factor를 함께 반환한다.
     횡전단 유연성 R_s = π²D11/(A55a²)도 함께 계산 — 0.02 초과면 CLT가 비보수적이므로
     W130과 1차 보정값(corrected_f1_hz)을 병기한다(두꺼운 판·샌드위치 판단 근거).
-    비대칭 D* 근사·D16/D26 유의성은 W130으로 경고. 경계조건은 4변 단순지지 고정.
+    비대칭 D* 근사·D16/D26 유의성은 W130으로 경고.
     """
     return _guarded(PIPE.run_frequencies, laminate, panel=panel, n_modes=n_modes,
                     boundary=boundary)

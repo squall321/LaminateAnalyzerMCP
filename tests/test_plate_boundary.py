@@ -8,6 +8,7 @@ import pytest
 
 import app.mcp_server as srv
 from app.solver import plate_navier as NAV
+from tests.oracle import plate_buckling as ORA
 
 T300 = {"type": "orthotropic_2d", "E1": 181000.0, "E2": 10300.0, "G12": 7170.0,
         "nu12": 0.28, "rho": 1.6e-9}
@@ -77,12 +78,34 @@ def test_ssss_is_exact_and_others_are_upper_bounds():
     assert k_of("CCCC") > 10.07 and k_of("SSCC") > 7.6913
 
 
-def test_frequency_ratios_match_literature():
-    """진동수는 정확도가 좋다 — CCCC 비 1.830 (문헌 1.83)."""
+# 1항 진동수의 실측 오차 — 다항식 기저로 수렴시킨 값(독립 오라클) 대비, 등방 정사각 1차
+_FREQ_ONE_TERM_ERR = {"CSSS": 2.88e-3, "SSCC": 1.59e-3, "CSCS": 5.85e-3, "CCCS": 4.27e-3,
+                      "CCCC": 3.43e-3}
+
+
+def test_frequency_oracle_reproduces_the_literature():
+    """오라클부터 문헌에 묶는다 — 등방 정사각 CCCC/SSSS 1차 비 35.985/19.739."""
     Dm, _ = iso_D()
     L, rho = 0.5, 1600.0 * 2e-3
-    f0 = math.sqrt(NAV.ritz_omega2(Dm, rho, L, L, "SSSS", 1, 1))
-    assert math.sqrt(NAV.ritz_omega2(Dm, rho, L, L, "CCCC", 1, 1)) / f0 == pytest.approx(1.830, rel=1e-3)
+    ratio = (ORA.poly_freq(Dm, rho, L, L, ("CC", "CC"))[0]
+             / ORA.poly_freq(Dm, rho, L, L, ("SS", "SS"))[0])
+    assert ratio == pytest.approx(35.985 / 19.739, rel=1e-4)
+    assert ORA.poly_freq(Dm, rho, L, L, ("SS", "SS"))[0] == pytest.approx(
+        math.sqrt(NAV.ritz_omega2(Dm, rho, L, L, "SSSS", 1, 1)), rel=1e-12)   # SSSS 는 정해
+
+
+@pytest.mark.parametrize("code", sorted(_FREQ_ONE_TERM_ERR))
+def test_one_term_frequency_is_slightly_high(code):
+    """1항 진동수는 수렴값보다 조금 높다(상계) — 0.16% ~ 0.59%.
+
+    v0.14.0 부터 이 시험이 1항 CCCC 비를 1.830 에 묶고 "문헌" 이라 불렀다. 수렴값은 1.8230 이다.
+    함께 적힌 "CSCS +9.0%" 는 다른 경계의 문헌값(1.265)과 견준 것이었다 — 실제는 +0.59%.
+    """
+    Dm, _ = iso_D()
+    L, rho = 0.5, 1600.0 * 2e-3
+    one = math.sqrt(NAV.ritz_omega2(Dm, rho, L, L, code, 1, 1))
+    converged = ORA.poly_freq(Dm, rho, L, L, (code[:2], code[2:]))[0]
+    assert one / converged - 1.0 == pytest.approx(_FREQ_ONE_TERM_ERR[code], abs=2e-5)
 
 
 @pytest.mark.parametrize("load_ratio", [0.0, 0.5, 1.0])

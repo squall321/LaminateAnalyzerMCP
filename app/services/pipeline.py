@@ -1794,10 +1794,10 @@ def run_frequencies(payload, panel, n_modes: int = 5, boundary: str = "simply_su
     if bpairs != ("SS", "SS"):
         modes = NAV.ritz_frequencies(D_use, rho_areal, a, b, boundary, n_modes, scan)
         warnings.append(item("W130", field="boundary",
-                             detail="단순지지 외 경계는 1항 Rayleigh–Ritz 근사다 — 주파수를 약간 "
-                                    "과대평가한다. 등방 정사각 1차 모드 실측: CCCC 비 1.829(문헌 1.83, "
-                                    "−0.0%)로 매우 정확하지만 CSCS 는 1.379(문헌 1.265, +9.0%)다. "
-                                    "혼합 경계·고차 모드일수록 오차가 커진다"))
+                             detail="단순지지 외 경계는 1항 Rayleigh–Ritz 근사다 — 주파수를 조금 "
+                                    "과대평가한다(상계). 다항식 기저로 수렴시킨 값과 견주면 등방 "
+                                    "정사각 1차 모드가 +0.16% ~ +0.59%(CCCC 비 1.8293 대 1.8230), "
+                                    "1~6차가 +0.8% 안이고 직교이방 직사각도 +0.5% 안이다"))
     else:
         modes = NAV.natural_frequencies(D_use, rho_areal, a, b, n_modes, mode_scan=scan)
 

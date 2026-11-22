@@ -8,6 +8,8 @@
 - `poly_ritz` — 전단·비등방용. 경계를 만족하는 **다항식** 기저 `(1+ξ)^p(1−ξ)^q·P_i(ξ)` 의
   Ritz 다. 적분은 Gauss 구적(다항식이라 정확)이다. 삼각 기저보다 훨씬 빨리 수렴해서
   (등방 CCCC 압축: 10항이 1e-6) 같은 상계끼리 비교해도 기준이 된다.
+- `poly_freq` — 같은 기저의 자유 진동. 운영의 진동수는 보 고유함수 **1항** Ritz 라 이 기저와
+  겹치는 코드가 없다(등방 정사각 CCCC 1차 비 1.82303 — 문헌 35.985/19.739).
 """
 from __future__ import annotations
 
@@ -76,20 +78,40 @@ def _poly_axis(n: int, L: float, pair: str) -> dict[tuple[int, int], np.ndarray]
             for dl, dr in ((0, 0), (1, 1), (2, 2), (2, 0), (1, 0), (2, 1))}
 
 
+def _poly_stiffness(Dm, ax, by) -> np.ndarray:
+    """굽힘 강성 행렬 — `poly_ritz` 와 `poly_freq` 가 함께 쓴다."""
+    d11, d12, d16 = Dm[0, 0], Dm[0, 1], Dm[0, 2]
+    d22, d26, d66 = Dm[1, 1], Dm[1, 2], Dm[2, 2]
+    return (d11 * np.kron(ax[(2, 2)], by[(0, 0)]) + d22 * np.kron(ax[(0, 0)], by[(2, 2)])
+            + d12 * (np.kron(ax[(2, 0)], by[(2, 0)].T) + np.kron(ax[(2, 0)].T, by[(2, 0)]))
+            + 4.0 * d66 * np.kron(ax[(1, 1)], by[(1, 1)])
+            + 4.0 * d16 * np.kron(ax[(2, 1)], by[(1, 0)].T)
+            + 4.0 * d26 * np.kron(ax[(1, 0)].T, by[(2, 1)]))
+
+
+def poly_freq(Dm, rho, a, b, pairs, n=14, k=1) -> np.ndarray:
+    """다항식 기저 CPT 자유 진동 — 낮은 쪽 k 개의 ω [rad/s]. rho 는 면밀도다."""
+    ax = _poly_axis(n, a, pairs[0])
+    by = _poly_axis(n, b, pairs[1])
+    kk = _poly_stiffness(Dm, ax, by)
+    mm = rho * np.kron(ax[(0, 0)], by[(0, 0)])
+    kk, mm = 0.5 * (kk + kk.T), 0.5 * (mm + mm.T)
+    sc = 1.0 / np.sqrt(np.diag(kk))
+    kk, mm = kk * sc[:, None] * sc[None, :], mm * sc[:, None] * sc[None, :]
+    ch = np.linalg.cholesky(kk)
+    w = np.linalg.solve(ch, np.linalg.solve(ch, mm).T).T
+    mu = np.sort(np.linalg.eigvalsh(0.5 * (w + w.T)))[::-1][:k]
+    return np.sqrt(1.0 / mu)
+
+
 def poly_ritz(Dm, a, b, pairs, nx, ny, nxy, n=14) -> tuple[float | None, float | None]:
     """다항식 기저 CPT Ritz — (가장 작은 양의 배수, 0 에 가장 가까운 음의 배수).
 
     pairs = (x축 변 쌍, y축 변 쌍), 앞 글자가 좌표 0 쪽 변이다. 하중은 압축 양수다.
     """
-    d11, d12, d16 = Dm[0, 0], Dm[0, 1], Dm[0, 2]
-    d22, d26, d66 = Dm[1, 1], Dm[1, 2], Dm[2, 2]
     ax = _poly_axis(n, a, pairs[0])
     by = _poly_axis(n, b, pairs[1])
-    k = (d11 * np.kron(ax[(2, 2)], by[(0, 0)]) + d22 * np.kron(ax[(0, 0)], by[(2, 2)])
-         + d12 * (np.kron(ax[(2, 0)], by[(2, 0)].T) + np.kron(ax[(2, 0)].T, by[(2, 0)]))
-         + 4.0 * d66 * np.kron(ax[(1, 1)], by[(1, 1)])
-         + 4.0 * d16 * np.kron(ax[(2, 1)], by[(1, 0)].T)
-         + 4.0 * d26 * np.kron(ax[(1, 0)].T, by[(2, 1)]))
+    k = _poly_stiffness(Dm, ax, by)
     g = nx * np.kron(ax[(1, 1)], by[(0, 0)]) + ny * np.kron(ax[(0, 0)], by[(1, 1)])
     sh = 2.0 * nxy * np.kron(ax[(1, 0)], by[(1, 0)].T)
     g = g + 0.5 * (sh + sh.T)

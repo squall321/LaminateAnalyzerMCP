@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import numpy as np
 import pytest
@@ -1446,3 +1447,107 @@ def test_thermal_restrained_buckling_answers_when_the_reversed_branch_is_lost():
     ws = env["data"]["restrained_buckling"]["with_shear"]
     assert 0.0 < ws["multiplier"] < 1.0
     assert 0.0 < ws["convergence_gap"] < 1.0e-2
+
+
+# ── 기저가 담지 못한 것을 "좌굴 없음" 으로 읽지 않는다 (§22.10 둘째) ──────────────────
+def _compression_only(cx, cy, cxy):
+    """압축 양수 하중에서 인장 주방향을 걷어 낸다 — 고유분해로 따로 구한다(코드의 닫힌 꼴과 독립)."""
+    w, v = np.linalg.eigh(np.array([[cx, cxy], [cxy, cy]]))
+    e = v[:, 1]
+    return tuple(w[1] * np.array([e[0] * e[0], e[1] * e[1], e[0] * e[1]]))
+
+
+@pytest.mark.parametrize("Dm", [ISO, ANI], ids=["iso", "ani"])
+@pytest.mark.parametrize("loads", [(-1.0, 0.0, 0.1), (-1.0, 0.0, 0.3), (-1.0, -0.2, 0.5),
+                                   (0.3, -1.0, 0.4)])
+def test_compression_only_part_bounds_the_multiplier_from_below(Dm, loads):
+    """인장은 기하 강성 `∫∇wᵀN∇w` 를 깎을 뿐이다 — 같은 기저에서 주압축만 건 배수가 하한이다.
+
+    관문이 "좌굴은 지배할 수 없다" 고 조용히 있는 근거가 이 부등식 하나다.
+    """
+    comp = _compression_only(*loads)
+    for solve in (lambda *ld: R.buckling_multiplier(Dm, 1.5, 1.0, *ld),
+                  lambda *ld: R.basis_multiplier(Dm, 1.5, 1.0, *ld, R.BASIS_CLAMPED)):
+        full, low = solve(*loads)["positive"], solve(*comp)["positive"]
+        assert full is not None and low is not None
+        assert low["multiplier"] <= full["multiplier"] * (1.0 + 1e-12)
+
+
+def test_tension_dominated_load_is_not_called_unbuckleable():
+    """인장 300 + 전단 15 — "전부 인장이면 좌굴하지 않습니다" 라고 답했지만 판은 좌굴한다.
+
+    기저[18,18]가 짧은 주름을 담지 못했을 뿐이다 — [36,36] 격자에는 고유값이 있다.
+    """
+    panel = {"Lx": 2000.0, "Ly": 2000.0}
+    env = srv.compute_buckling(_ud(30.0), panel, loads={"Nx": -300.0, "Nxy": 15.0})
+    (err,) = env["errors"]
+    assert err["code"] == "E100"
+    assert "압축 주방향이 있지만" in err["message"] and "[18, 18]" in err["message"]
+    assert "좌굴하지 않는다는 뜻이 아니다" in err["message"]
+    assert "402배" in err["message"] and "1/28" in err["message"]
+    assert "전부 인장이면" not in err["message"]
+    d = np.array(srv.compute_abd_matrix(_ud(30.0))["data"]["abd"]["D"]) * 1e-3
+    big = R.critical_multiplier(d, 2.0, 2.0, -300e3, 0.0, 15e3, 36, 36)["positive"]
+    assert big["multiplier"] == pytest.approx(65.13, rel=1e-3)
+    # 주압축이 없으면 전처럼 — 2축 인장, 그리고 주값이 정확히 0 인 인장 + 전단
+    for loads in ({"Nx": -300.0, "Ny": -10.0}, {"Nx": -1.0, "Ny": -1.0, "Nxy": 1.0}):
+        (err,) = srv.compute_buckling(_ud(30.0), panel, loads=loads)["errors"]
+        assert "전부 인장이면 좌굴하지 않습니다" in err["message"], loads
+
+
+_THIN_QI = {"unit_system": "SI_mm", "laminae": [
+    {"thickness": 0.02, "angle_deg": float(a), "material": _UD}
+    for a in (45, -45, 0, 90, 90, 0, -45, 45)]}
+
+
+def test_strength_gate_no_longer_drops_buckling_in_silence():
+    """막처럼 얇은 판(0.16 mm, 2000×2000)에 인장 300 + 전단 18 — 관문이 **말없이** 좌굴을 뺐다.
+
+    큰 격자의 참 배수는 0.0335 라 강도 여유 0.239 보다 7배 작다. 좌굴이 지배하는 판이었다.
+    """
+    env = srv.recover_ply_stresses(_THIN_QI, loads={"N": [300.0, 0.0, 18.0]},
+                                   panel={"Lx": 2000.0, "Ly": 2000.0})
+    assert env["data"].get("governing_mode") is None
+    (w,) = _w130(env, "governing_mode", "좌굴 판정에서 빠져 있다")
+    floor = float(re.search(r"주압축만 걸면 ([0-9.e+-]+) 배", w["message"]).group(1))
+    margin = float(re.search(r"강도 여유 ([0-9.e+-]+) 배", w["message"]).group(1))
+    # 하한의 값 — 고유분해로 따로 구한 주압축만의 고전 판 배수와 같다(얇은 판이라 FSDT 차이는 작다)
+    d = np.array(srv.compute_abd_matrix(_THIN_QI)["data"]["abd"]["D"]) * 1e-3
+    comp = _compression_only(-300e3, 0.0, -18e3)
+    assert floor == pytest.approx(
+        R.buckling_multiplier(d, 2.0, 2.0, *comp)["positive"]["multiplier"], rel=1e-2)
+    truth = R.critical_multiplier(d, 2.0, 2.0, -300e3, 0.0, -18e3, 36, 36)["positive"]
+    assert floor <= truth["multiplier"] < margin              # 하한이 맞고, 좌굴이 지배한다
+    assert truth["multiplier"] == pytest.approx(0.03347, rel=1e-3)
+
+
+def test_strength_gate_stays_quiet_when_the_bound_clears_strength():
+    """침묵 시험 — 흔한 무해한 하중(인장 100 + 전단 5)은 하한만으로 강도가 지배함이 증명된다."""
+    env = srv.recover_ply_stresses(_ud(0.0), loads={"N": [100.0, 0.0, 5.0]},
+                                   panel={"Lx": 200.0, "Ly": 200.0})
+    assert env["status"] == "ok" and not env["warnings"]
+    assert env["data"].get("governing_mode") is None
+
+
+def test_full_reversal_is_a_sign_candidate_only_for_pure_shear(iso_case, monkeypatch):
+    """축 하중이 섞이면 하중 전체를 뒤집은 것은 압축↔인장이 바뀐 **다른 하중 경우**다.
+
+    뒤집은 전단 부호의 고유값을 기저가 담지 못한 경우를 꾸민다(실제로는 두 부호의 문턱이
+    1e-8 안에서 같아 거의 닿지 않는다). 전에는 그때 전체 반전을 부호 후보로 넣어 **등방 판에**
+    "전단 방향에 따라 임계값이 756배 갈린다(D16/D26 굽힘-비틀림 커플링)" 고 했다.
+    """
+    lam, panel = iso_case
+    real = R.buckling_multiplier
+
+    def flip_unheld(Dm, a, b, nx, ny, nxy, transverse_shear=None):
+        r = real(Dm, a, b, nx, ny, nxy, transverse_shear=transverse_shear)
+        if nxy < 0.0 and transverse_shear is None:
+            r = {**r, "positive": None}
+        return r
+
+    monkeypatch.setattr(R, "buckling_multiplier", flip_unheld)
+    env = srv.compute_buckling(lam, panel, loads={"Nx": 100.0, "Nxy": 20.0})
+    d = env["data"]
+    assert d["reversed_load_set"] is not None and "shear_sign_reversed" not in d
+    assert not [w for w in env["warnings"] if "방향에 따라" in w["message"]]
+    assert d["governing_multiplier"]["value"] <= d["critical"]["multiplier"]

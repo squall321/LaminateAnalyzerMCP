@@ -1228,6 +1228,19 @@ RITZ_LOAD_KEYS = ("Nx", "Ny", "Nxy")
 RITZ_SIGN_SPREAD_WARN = 1.05
 
 
+def _wrinkle_note(p_c: float, q_t: float) -> str:
+    """인장이 지배해 Ritz 기저가 좌굴 주름을 담지 못했을 때 붙이는 설명 (§22.10).
+
+    주압축 p 에 직교 인장 q 가 걸린 띠는 인장 방향으로 반파 하나, 압축 방향으로 그보다
+    √(2q/p+1) 배 촘촘한 주름으로 좌굴한다(등방 띠의 최소화). 그 배수(1+q/p 쯤)는 비등방에서
+    +51% ~ −27% 빗나가므로 숫자로 내지 않는다 — 말하는 것은 주름이 짧다는 것뿐이다.
+    """
+    r = q_t / p_c
+    return (f"직교 인장이 주압축의 {r:.3g}배라 좌굴 주름의 반파 길이가 인장 방향 판 길이의 약 "
+            f"1/{math.sqrt(2.0 * r + 1.0):.0f} 로 짧다(1/√(2·인장/주압축+1)). **좌굴하지 않는다는 "
+            f"뜻이 아니다** — 인장은 좌굴을 늦출 뿐이라 좌굴 배수는 주압축만 걸었을 때보다 크다")
+
+
 def _lost_note(name: str, res: dict, gap_field: bool = True) -> str:
     """거친 격자가 한 부호의 좌굴 모드를 아예 담지 못했을 때의 경고 문구 (§22.10)."""
     return (f"거친 격자{res['terms_coarse']}가 {name} 의 좌굴 모드를 **아예 담지 못했다** — 조밀 "
@@ -1298,11 +1311,18 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
 
     res = _solve(nx * to_si, ny * to_si, nxy * to_si)
     if res is None or res.get("positive") is None:
-        return ENV.build(data=None, errors=[item("E100", field="loads",
-                                                 detail="이 하중 집합에서는 좌굴 고유값이 없습니다 — "
-                                                        "전부 인장이면 좌굴하지 않습니다(압축 양수 규약을 "
-                                                        "확인하세요). 단일 모드만 거는 순수 전단은 "
-                                                        "1항으로 풀리지 않으니 이 경로를 쓰는 것이 맞습니다")],
+        detail = ("이 하중 집합에서는 좌굴 고유값이 없습니다 — 전부 인장이면 좌굴하지 않습니다(압축 "
+                  "양수 규약을 확인하세요). 단일 모드만 거는 순수 전단은 1항으로 풀리지 않으니 이 "
+                  "경로를 쓰는 것이 맞습니다")
+        # 주압축이 있는데 고유값이 없으면 **기저가 주름을 담지 못한 것**이지 좌굴하지 않는 것이
+        # 아니다(§22.10) — 30° 판 2000×2000 에 인장 300 과 전단 15 를 걸면 [48,48] 격자의 참값이
+        # 65.1 배인데 "전부 인장이면 좌굴하지 않습니다" 라고 답했다
+        mid, rad = 0.5 * (nx + ny), math.hypot(0.5 * (nx - ny), nxy)
+        p_c, q_t = mid + rad, rad - mid          # 이 경로는 압축 양수다
+        if res is not None and q_t > 0.0 and p_c > 1e-9 * max(abs(nx), abs(ny), abs(nxy)):
+            detail = (f"이 하중 집합에는 압축 주방향이 있지만 다항 Ritz 기저{res['terms']}가 좌굴 "
+                      f"고유값을 담지 못했습니다 — {_wrinkle_note(p_c, q_t)}")
+        return ENV.build(data=None, errors=[item("E100", field="loads", detail=detail)],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
 
@@ -1374,8 +1394,11 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
     cands = [data["critical"]["multiplier"]]
     if data.get("shear_sign_reversed"):
         cands.append(data["shear_sign_reversed"]["multiplier"])
-    elif nxy != 0.0 and data.get("reversed_load_set"):
-        cands.append(data["reversed_load_set"]["multiplier"])   # 순수 전단 = 부호 반전
+    elif nx == 0.0 and ny == 0.0 and data.get("reversed_load_set"):
+        # 순수 전단만 전체 반전 = 부호 반전이다. 축 하중이 섞이면 전체 반전은 압축↔인장이 바뀐
+        # **다른 하중 경우**라 후보가 아니다 — 뒤집은 전단 부호의 고유값을 기저가 담지 못했을 때
+        # 그것을 넣으면 인장 지배 하중의 배수가 지배값이 된다(§22.10, 잠재 결함)
+        cands.append(data["reversed_load_set"]["multiplier"])
     sign_cands = list(cands)
     spread = max(cands) / min(cands) if min(cands) > 0 else 1.0   # 부호만 본다
     if spread > RITZ_SIGN_SPREAD_WARN:
@@ -2951,6 +2974,45 @@ def _ritz_shear_block(si, d_use, nx_c, ny_c, nxy_c, lx, ly, warnings, field):
     return lam_eff, blk
 
 
+def _unheld_shear_buckling(si, d_use, nx, ny, nxy, lx, ly, warnings, r_strength):
+    """주압축이 있는데 다항 Ritz 기저가 좌굴 고유값을 담지 못한 하중의 관문 (§22.10).
+
+    인장이 지배하면 주름이 짧아 기저에 들어가지 않는다 — 좌굴하지 않는다는 뜻이 아니다. 전에는
+    여기서 **말없이** 좌굴 판정을 뺐다. 막처럼 얇은 판이나 직교 인장이 걸린 긴 판에서는 그것이
+    구멍이다.
+
+    **인장 주방향을 걷어 낸 하중(주압축만)의 배수는 엄밀한 하한이다.** 기하 강성은
+    `∫∇wᵀN∇w` 라 인장 몫은 그것을 깎을 뿐이고, 강성 쪽은 하중과 무관하다 — 횡전단(FSDT)이
+    들어가도 같다. 그 하한이 강도 여유보다 크면 좌굴은 지배할 수 없으므로 조용히 돌아선다.
+    흔한 무해한 하중(인장 + 작은 전단)이 경고로 바뀌지 않게 하려는 것이다. 하한도 Ritz 값이라
+    위에서 다가오므로 **제 수렴 간격만큼 깎아서** 견준다. 수렴 문턱(1e-3)을 그대로 요구하면
+    준등방 판처럼 간격이 1.2e-3 에 머무는 판이 하한이 강도 여유의 500 배가 넘어도 경고를 받는다.
+    """
+    from app.solver import plate_ritz as RITZ
+    mid, rad = 0.5 * (nx + ny), math.hypot(0.5 * (nx - ny), nxy)
+    p_c, q_t = rad - mid, mid + rad          # 이 경로의 n 은 압축이 음수다
+    # 주압축만 — 압축 양수 텐서 C 에 대해 e_c·e_cᵀ = (C + q·I)/(2·rad) 라 성분이 닫힌 꼴이다
+    k = p_c / (2.0 * rad)
+    low = _ritz_shear_block(si, d_use, k * (q_t - nx), k * (q_t - ny), -k * nxy, lx, ly, [],
+                            "governing_mode")
+    detail = ("면내 주압축이 있는데 다항 Ritz 기저가 좌굴 고유값을 담지 못해 **좌굴 판정에서 빠져 "
+              f"있다** — {_wrinkle_note(p_c, q_t)}")
+    if low is not None:
+        floor, blk = low
+        fs = blk.get("transverse_shear_fsdt") or {}
+        slack = max(blk["convergence_gap"], fs.get("convergence_gap") or 0.0)
+        if r_strength is not None and floor * (1.0 - slack) >= r_strength:
+            return
+        detail += (f". 인장을 걷어 내고 주압축만 걸면 {floor:.3g} 배다 — **하한**이라 실제 좌굴 "
+                   f"여유는 그 이상이다"
+                   + ("" if slack <= RITZ.RITZ_CONVERGENCE_WARN else
+                      f"(그 값도 항수를 늘릴 때 {100 * slack:.2g}% 움직여 하한으로도 그만큼 "
+                      f"비보수일 수 있다)")
+                   + ("" if r_strength is None else
+                      f". 강도 여유 {r_strength:.3g} 배와 견주어 어느 쪽이 지배하는지 가를 수 없다"))
+    warnings.append(item("W130", field="governing_mode", detail=detail))
+
+
 def _shear_stability_gate(si, nx, ny, nxy, lx, ly, warnings, r_strength):
     """전단이 섞인 하중의 지배모드 게이트 (§22 다항 Ritz).
 
@@ -2966,6 +3028,7 @@ def _shear_stability_gate(si, nx, ny, nxy, lx, ly, warnings, r_strength):
     # 압축 양수로 바꿔 넘긴다 — 이 경로의 n_si 는 압축이 음수다
     out = _ritz_shear_block(si, d_use, -nx, -ny, -nxy, lx, ly, warnings, "governing_mode")
     if out is None:
+        _unheld_shear_buckling(si, d_use, nx, ny, nxy, lx, ly, warnings, r_strength)
         return None
     lam_eff, blk = out
     modes = {"buckling": lam_eff}

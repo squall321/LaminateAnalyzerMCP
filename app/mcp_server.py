@@ -570,6 +570,8 @@ def compute_buckling(
     이 경로는 D16/D26 도 근사하지 않고 담는다. 검증: 등방 정사각 k_s=9.3248(문헌 9.34),
     순압축 k=4.000000(Navier 폐형해 일치), 상호작용 Nx/Nx_cr+(Nxy/Nxy_cr)²=1 을 0.07% 로 맞춤.
     **Ritz 는 상계라 비보수다** — convergence.gap(두 격자 차이)과 converged 를 함께 읽을 것.
+    convergence 는 critical.multiplier 의 것이고 reversed_load_set·shear_sign_reversed 는 각자
+    convergence_gap 을 싣는다(1.0 = 거친 격자가 그 모드를 담지 못해 잴 수 없었다).
     D16/D26 이 있으면 **전단 부호에 따라 임계값이 갈린다**(실측 최대 7.7배) — 부호를 모르면
     governing_multiplier 를 쓴다. **경계는 S·C 16종을 모두 푼다** — 단순지지는 이중사인,
     고정-고정은 cos 차(§24), 한쪽만 고정은 반홀수 조화(§25) 기저다. 이 경로는 네 글자를

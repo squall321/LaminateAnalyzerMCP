@@ -1228,6 +1228,15 @@ RITZ_LOAD_KEYS = ("Nx", "Ny", "Nxy")
 RITZ_SIGN_SPREAD_WARN = 1.05
 
 
+def _lost_note(name: str, res: dict, gap_field: bool = True) -> str:
+    """거친 격자가 한 부호의 좌굴 모드를 아예 담지 못했을 때의 경고 문구 (§22.10)."""
+    return (f"거친 격자{res['terms_coarse']}가 {name} 의 좌굴 모드를 **아예 담지 못했다** — 조밀 "
+            f"격자{res['terms']}만 값을 냈으므로 수렴을 확인할 수 없다"
+            + ("(간격 칸에는 1.0 을 적는다)" if gap_field else "")
+            + ". 인장이 섞여 주름 파장이 짧아질 때 생기는 일이다(§22.10). Ritz 는 상계라 참값은 "
+              "더 아래인데 **얼마나 아래인지 이 응답으로는 알 수 없다** — 이 값은 상한으로만 볼 것")
+
+
 def _check_ritz_loads(loads, load_ratio, applied_Nx):
     """`loads` 경로의 입력 검사. 통과면 None, 아니면 오류 항목 하나.
 
@@ -1318,16 +1327,21 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
         },
         "reversed_load_set": ({"multiplier": abs(res["negative"]["multiplier"]),
                                "mode": res["negative"]["mode"],
+                               "convergence_gap": res["negative"]["convergence_gap"],
                                "meaning": "하중 집합 **전체**를 반대로 걸었을 때의 배수다. 순수 "
                                           "전단이면 전단 방향 반전과 같지만, 압축이 섞여 있으면 "
                                           "인장+반전 전단이라 다른 하중 경우다"}
                               if res.get("negative") else None),
         "convergence": {
             "terms": res["terms"], "terms_coarse": res["terms_coarse"], "dof": res["dof"],
-            "gap": res["convergence_gap"], "converged": res["converged"],
+            "gap": pos["convergence_gap"],
+            "converged": bool(pos["convergence_gap"] <= RITZ.RITZ_CONVERGENCE_WARN),
             "truncated": res["truncated"], "bound": "upper",
             "meaning": "Ritz 는 변위법이라 **상계**다 — 참값은 보고값 아래에 있다(비보수). gap 은 "
-                       "거친 격자와 조밀 격자의 차이로, 남은 비수렴의 크기를 가리킨다",
+                       "거친 격자와 조밀 격자의 차이로, 남은 비수렴의 크기를 가리킨다. "
+                       "**critical.multiplier 의 것**이다 — reversed_load_set·shear_sign_reversed "
+                       "는 각자 convergence_gap 을 싣는다. 거친 격자가 그 좌굴 모드를 아예 담지 "
+                       "못하면 잴 수 없어 1.0 으로 적고 W130 으로 알린다",
         },
         "applicability": {**appl, "transverse_shear": "포함하지 않는다(고전 판이론)"},
         "definition": ("w=ΣΣA_mn sin(mπx/a)sin(nπy/b) 의 다항 Ritz. K A = λ G A 를 Cholesky 로 "
@@ -1344,9 +1358,11 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                        "Nxy 와 D16/D26 도 근사하지 않고 담는다"),
     }
     # 전단 부호가 갈리는지 — 압축이 섞여 있으면 Nxy 만 뒤집어 한 번 더 푼다
+    flip_pos = None
     if nxy != 0.0 and (nx != 0.0 or ny != 0.0):
         flip = _solve(nx * to_si, ny * to_si, -nxy * to_si)
         if flip is not None and flip.get("positive"):
+            flip_pos = flip["positive"]
             fm = flip["positive"]["multiplier"]
             data["shear_sign_reversed"] = {
                 "multiplier": fm, "loads": {**_scaled(fm), "Nxy": -nxy * fm},
@@ -1370,15 +1386,34 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                                     f"({why}). 전단 부호를 모르면 "
                                     f"governing_multiplier 를 쓸 것 — critical.multiplier 만 읽으면 "
                                     f"최대 {spread:.3g}배 비보수다"))
-    if not res["converged"]:
+    # **보고하는 배수마다 그 가지의 수렴을 말한다**(§22.10). 커널 꼭대기의 간격은 반대 가지까지
+    # 본 최악값이라, 그것으로 말하면 인장이 섞인 반대 가지의 사정이 critical 의 것처럼 읽힌다
+    # — 등방 정사각에 압축과 그 10% 의 전단을 걸면 1e-7 로 수렴한 값에 327% 가 붙었다.
+    if pos["multiplier_coarse"] is None:
         warnings.append(item("W130", field="convergence.gap",
-                             detail=f"항수를 늘릴 때 값이 아직 {100*res['convergence_gap']:.2f}% "
+                             detail=_lost_note("critical.multiplier", res)))
+    elif pos["convergence_gap"] > RITZ.RITZ_CONVERGENCE_WARN:
+        warnings.append(item("W130", field="convergence.gap",
+                             detail=f"항수를 늘릴 때 값이 아직 {100*pos['convergence_gap']:.2f}% "
                                     f"움직인다 — 수렴하지 않았다. Ritz 는 상계라 참값은 더 아래이고, "
                                     f"보고값은 그만큼 **비보수**다. D16/D26 이 크면 사인 기저가 "
                                     f"비틀림 커플링을 잘 담지 못해 느리게 수렴한다"
                                     + ("" if simple else
                                        " — 고정단이 낀 경계의 삼각 기저는 단순지지보다 느리게 "
                                        "수렴한다(§24·§25)")))
+    for name, br in (("reversed_load_set", res.get("negative")),
+                     ("shear_sign_reversed", flip_pos)):
+        if not br:
+            continue
+        if br["multiplier_coarse"] is None:
+            warnings.append(item("W130", field=f"{name}.convergence_gap",
+                                 detail=_lost_note(name, res)))
+        elif br["convergence_gap"] > RITZ.RITZ_CONVERGENCE_WARN:
+            warnings.append(item("W130", field=f"{name}.convergence_gap",
+                                 detail=f"{name} 의 배수는 항수를 늘릴 때 아직 "
+                                        f"{100*br['convergence_gap']:.2f}% 움직인다 — 수렴하지 "
+                                        f"않았다(Ritz 는 상계라 참값은 더 아래다). convergence.gap 은 "
+                                        f"critical.multiplier 의 것이라 이 값의 수렴은 따로 본다"))
     # 상한이 규칙을 잘랐다는 것만으로는 경고하지 않는다 — 지배 모드가 기저 안쪽에 넉넉히
     # 들어가 있으면 답은 맞다(종횡비 100 에서 모드 80/96, 수렴값과 정확히 일치했다).
     # **기저 끝을 밀 때** 비로소 담지 못한 모드가 있다는 뜻이다.
@@ -1407,8 +1442,8 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
             cp = RITZ.fsdt_coupled_multiplier(D_use, a55_si, a44_si, a, b,
                                               nx * to_si, ny * to_si, nxy * to_si)
             fs = ({"positive": {"multiplier": cp["multiplier"], "mode": list(cp["mode"]),
+                                "convergence_gap": cp["convergence_gap"],
                                 "mode_at_basis_edge": cp["mode_at_basis_edge"]},
-                   "converged": cp["converged"], "convergence_gap": cp["convergence_gap"],
                    "terms": cp["terms"], "dof": cp["dof"], "coupled": True}
                   if cp is not None else None)
         else:
@@ -1432,7 +1467,10 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                            if fsr is not None and fsr.get("positive") else None)
             data["transverse_shear_fsdt"] = {
                 "multiplier": fsm, "loads": _scaled(fsm), "mode": fs["positive"]["mode"],
-                "converged": fs["converged"], "convergence_gap": fs["convergence_gap"],
+                # 주어진 부호의 값이다 — 수렴도 그 가지의 것으로 말한다(§22.10)
+                "converged": bool(fs["positive"]["convergence_gap"]
+                                  <= RITZ.RITZ_CONVERGENCE_WARN),
+                "convergence_gap": fs["positive"]["convergence_gap"],
                 "exact": True, "coupled": bool(fs.get("coupled")),
                 "terms": fs.get("terms"), "dof": fs.get("dof"),
                 **({"multiplier_shear_reversed": rev} if rev is not None else {}),
@@ -2817,13 +2855,17 @@ def _ritz_shear_block(si, d_use, nx_c, ny_c, nxy_c, lx, ly, warnings, field):
         return None
     lam_cpt = res["positive"]["multiplier"]
     mode = res["positive"]["mode"]
+    # 이 블록은 주어진 부호만 보고한다 — 수렴도 **그 가지의 것**으로 말한다(§22.10).
+    # 커널 꼭대기의 간격은 여기서 보고하지도 않는 반대 가지까지 본 최악값이다
+    gap = res["positive"]["convergence_gap"]
+    converged = bool(gap <= RITZ.RITZ_CONVERGENCE_WARN)
     blk = {
         "method": "ritz_multi_term",
         "multiplier": lam_cpt,
         "mode": {"m": mode[0], "n": mode[1]},
         "terms": res["terms"],
-        "convergence_gap": res["convergence_gap"],
-        "converged": res["converged"],
+        "convergence_gap": gap,
+        "converged": converged,
         "bound": "upper",
         # 압축 양수 규약이므로 축 성분이 둘 다 **압축이 아닐 때** 전단이 혼자 좌굴을 만든다
         "driven_by": "shear" if (nx <= 0.0 and ny <= 0.0) else "mixed",
@@ -2851,8 +2893,8 @@ def _ritz_shear_block(si, d_use, nx_c, ny_c, nxy_c, lx, ly, warnings, field):
         twisted = float(d_use[0, 2]) != 0.0 or float(d_use[1, 2]) != 0.0
         if twisted:
             cp = RITZ.fsdt_coupled_multiplier(d_use, a55_si, a44_si, lx, ly, nx, ny, nxy)
-            fs = ({"positive": {"multiplier": cp["multiplier"], "mode": list(cp["mode"])},
-                   "converged": cp["converged"], "convergence_gap": cp["convergence_gap"],
+            fs = ({"positive": {"multiplier": cp["multiplier"], "mode": list(cp["mode"]),
+                                "convergence_gap": cp["convergence_gap"]},
                    "coupled": True} if cp is not None else None)
         else:
             fs = RITZ.buckling_multiplier(d_use, lx, ly, nx, ny, nxy,
@@ -2861,7 +2903,9 @@ def _ritz_shear_block(si, d_use, nx_c, ny_c, nxy_c, lx, ly, warnings, field):
             lam_eff = fs["positive"]["multiplier"]
             blk["transverse_shear_fsdt"] = {
                 "multiplier": lam_eff, "mode": fs["positive"]["mode"],
-                "converged": fs["converged"], "convergence_gap": fs["convergence_gap"],
+                "converged": bool(fs["positive"]["convergence_gap"]
+                                  <= RITZ.RITZ_CONVERGENCE_WARN),
+                "convergence_gap": fs["positive"]["convergence_gap"],
                 "exact": True, "coupled": bool(fs.get("coupled")),
                 "definition": (("w·φx·φy 세 장을 모두 미지수로 둔 3MN 결합 풀이다 — D16/D26 이 "
                                 "모드 사이를 묶기 때문이다(§23.4)")
@@ -2881,11 +2925,25 @@ def _ritz_shear_block(si, d_use, nx_c, ny_c, nxy_c, lx, ly, warnings, field):
         blk["shear_flexibility_applied"] = True
     else:
         blk["shear_flexibility_applied"] = False
-    if not res["converged"]:
+    if res["positive"]["multiplier_coarse"] is None:
+        warnings.append(item("W130", field=f"{field}.buckling",
+                             detail=_lost_note("multiplier", res)))
+    elif not converged:
         warnings.append(item("W130", field=f"{field}.buckling",
                              detail=f"전단 좌굴 값이 아직 수렴하지 않았다(항수를 늘릴 때 "
-                                    f"{100 * res['convergence_gap']:.2f}% 움직인다). Ritz 는 "
+                                    f"{100 * gap:.2f}% 움직인다). Ritz 는 "
                                     f"상계라 참 여유는 더 작다 — 그만큼 **비보수**다"))
+    if flip is not None and flip.get("positive"):
+        fgap = flip["positive"]["convergence_gap"]
+        if flip["positive"]["multiplier_coarse"] is None:
+            warnings.append(item("W130", field=f"{field}.buckling",
+                                 detail=_lost_note("multiplier_shear_reversed", flip,
+                                                   gap_field=False)))
+        elif fgap > RITZ.RITZ_CONVERGENCE_WARN:
+            warnings.append(item("W130", field=f"{field}.buckling",
+                                 detail=f"multiplier_shear_reversed 는 항수를 늘릴 때 아직 "
+                                        f"{100 * fgap:.2f}% 움직인다 — 수렴하지 않았다(Ritz 는 "
+                                        f"상계라 참값은 더 아래다)"))
     if res["positive"].get("mode_at_basis_edge"):
         warnings.append(item("W130", field=f"{field}.buckling",
                              detail=f"지배 모드 {mode} 가 기저 끝({res['terms']})을 밀고 있다 — "

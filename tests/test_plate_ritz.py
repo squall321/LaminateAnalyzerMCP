@@ -1256,3 +1256,193 @@ def test_tool_coupled_fsdt_does_not_depend_on_the_load_magnitude(s):
         ref["multiplier_shear_reversed"], rel=1e-9)
     assert fs["convergence_gap"] == pytest.approx(ref["convergence_gap"], rel=1e-6)
 
+
+
+# ── 인장이 섞인 하중 — 거친 격자가 한 부호를 담지 못한다 (§22.10) ─────────────────
+# 압축에 전단을 조금 섞으면 **뒤집은 가지는 인장이 지배하는 다른 하중 경우**다. 인장은 주름을
+# 짧게 만들어, 조밀 격자[18,18]에는 그 고유값이 있는데 거친 격자[12,12]에는 없는 띠가 생긴다
+# (정사각 판에서 전단이 압축의 6~9%). 두 격자의 차를 재던 자리가 `None["multiplier"]` 로 죽었다.
+_UD = {"type": "orthotropic_2d", "E1": 150000.0, "E2": 5000.0, "G12": 2500.0, "nu12": 0.3,
+       "G13": 2500.0, "G23": 1700.0, "alpha1": -0.5e-6, "alpha2": 30e-6,
+       "strength": {"Xt": 2000.0, "Xc": 1200.0, "Yt": 50.0, "Yc": 200.0, "S": 80.0}}
+
+
+def _ud(angle):
+    return {"unit_system": "SI_mm",
+            "laminae": [{"thickness": 2.0, "angle_deg": angle, "material": _UD}]}
+
+
+def _w130(env, field, mark):
+    return [w for w in env["warnings"]
+            if w["code"] == "W130" and w["field"] == field and mark in w["message"]]
+
+
+_LOST_KERNELS = {
+    "sine": (lambda *loads: R.buckling_multiplier(ISO, 1.0, 1.0, *loads), 0.07),
+    "clamped": (lambda *loads: R.basis_multiplier(ISO, 1.0, 1.0, *loads, R.BASIS_CLAMPED), 0.08),
+    "mixed": (lambda *loads: R.basis_multiplier(
+        ISO, 1.0, 1.0, *loads, (R.BASIS_CLAMPED_SIMPLE, R.BASIS_SIMPLE_CLAMPED)), 0.08),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_LOST_KERNELS))
+def test_a_branch_only_the_fine_grid_holds_is_reported_not_crashed(kind):
+    solve, s = _LOST_KERNELS[kind]
+    r = solve(1.0, 0.0, s)
+    pos, neg = r["positive"], r["negative"]
+    # 주어진 가지(압축 지배)는 두 격자가 다 담고 수렴했다
+    assert pos["multiplier_coarse"] is not None and pos["convergence_gap"] < 1e-3
+    # 뒤집은 가지(인장 지배)는 조밀 격자만 담는다 — 잴 수 없는 간격을 0 으로 두지 않는다
+    assert neg["multiplier"] < 0.0 and neg["multiplier_coarse"] is None
+    assert neg["convergence_gap"] == 1.0
+    # 꼭대기는 두 가지 중 나쁜 쪽이다
+    assert r["convergence_gap"] == 1.0 and r["converged"] is False
+    # 하중을 통째로 뒤집으면 두 가지가 자리만 바꾼다 — 주어진 부호가 못 담긴 쪽이 된다
+    t = solve(-1.0, 0.0, -s)
+    assert t["positive"]["multiplier"] == pytest.approx(-neg["multiplier"], rel=1e-9)
+    assert t["positive"]["multiplier_coarse"] is None
+    assert t["positive"]["convergence_gap"] == 1.0
+    assert t["negative"]["convergence_gap"] == pytest.approx(pos["convergence_gap"], rel=1e-6)
+
+
+def test_a_branch_no_grid_holds_is_still_absent():
+    """전단이 더 작으면 조밀 격자에도 없다 — 그 가지는 전과 같이 None 이다."""
+    r = R.buckling_multiplier(ISO, 1.0, 1.0, 1.0, 0.0, 0.05)
+    assert r["negative"] is None
+    assert r["converged"] is True and r["convergence_gap"] == r["positive"]["convergence_gap"]
+
+
+def test_measured_gap_may_exceed_the_unmeasurable_mark():
+    """1.0 은 "못 쟀다" 는 표지이지 상한이 아니다 — 거친 격자가 겨우 담으면 간격은 더 크다.
+
+    그래서 구별은 `multiplier_coarse is None` 으로 한다.
+    """
+    neg = R.buckling_multiplier(ISO, 1.0, 1.0, 1.0, 0.0, 0.10)["negative"]
+    assert neg["multiplier_coarse"] is not None
+    assert neg["convergence_gap"] == pytest.approx(3.274, rel=1e-3)
+
+
+def test_coupled_fsdt_follows_the_same_convention():
+    a55, a44 = 1.0e3 * ANI[0, 0], 0.8e3 * ANI[0, 0]
+    assert R.fsdt_coupled_multiplier(ANI, a55, a44, 1.0, 1.0, -1.0, 0.0, 0.05) is None
+    lost = R.fsdt_coupled_multiplier(ANI, a55, a44, 1.0, 1.0, -1.0, 0.0, 0.07)
+    assert lost["multiplier_coarse"] is None
+    assert lost["convergence_gap"] == 1.0 and lost["converged"] is False
+    # 같은 w 격자의 고전 판이론 값보다 클 수 없다 — 전단 유연성은 강성을 낮출 뿐이다
+    cpt = R.buckling_multiplier(ANI, 1.0, 1.0, -1.0, 0.0, 0.07)["positive"]
+    assert cpt["multiplier_coarse"] is None
+    assert 0.0 < lost["multiplier"] < cpt["multiplier"]
+    held = R.fsdt_coupled_multiplier(ANI, a55, a44, 1.0, 1.0, -1.0, 0.0, 0.12)
+    assert held["multiplier_coarse"] is not None and held["convergence_gap"] != 1.0
+
+
+@pytest.mark.parametrize("boundary,panel,pct", [
+    ("SSSS", {"Lx": 200.0, "Ly": 200.0}, 7.0), ("SSSS", {"Lx": 200.0, "Ly": 200.0}, 9.0),
+    ("CCCC", {"Lx": 200.0, "Ly": 200.0}, 6.0), ("CSCS", {"Lx": 200.0, "Ly": 200.0}, 8.0),
+    # 띠는 판 모양을 따라 옮겨 간다 — 하중 방향으로 길면 3%, 가로로 길면 20%
+    ("SSSS", {"Lx": 500.0, "Ly": 200.0}, 3.0), ("SSSS", {"Lx": 200.0, "Ly": 500.0}, 20.0)])
+def test_tool_answers_compression_with_a_little_shear(iso_case, boundary, panel, pct):
+    """이 물음들은 전부 E501 "내부 오류" 였다 — 압축에 전단을 조금 섞은, 가장 흔한 조합이다."""
+    lam, _ = iso_case
+    env = srv.compute_buckling(lam, panel, loads={"Nx": 100.0, "Nxy": pct}, boundary=boundary)
+    assert env["data"] is not None, env["errors"]
+    d = env["data"]
+    # 물은 값은 수렴했다 — 뒤집은 가지의 사정이 그것을 가리지 않는다
+    assert d["convergence"]["converged"] is True and d["convergence"]["gap"] < 1e-3
+    assert not [w for w in env["warnings"] if w["field"] == "convergence.gap"]
+    # 못 잰 것은 못 쟀다고, 그 값의 자리에 적는다
+    assert d["reversed_load_set"]["convergence_gap"] == 1.0
+    assert len(_w130(env, "reversed_load_set.convergence_gap", "담지 못했다")) == 1
+    json.dumps(env, allow_nan=False)
+
+
+def test_tool_convergence_speaks_for_the_reported_branch(iso_case):
+    """압축 + 전단 10% — 1e-7 로 수렴한 값에 "327% 움직인다, 수렴하지 않았다" 가 붙었다.
+
+    그 327% 는 묻지도 않은 반대 가지(인장 + 반전 전단)의 것이었다.
+    """
+    lam, panel = iso_case
+    env = srv.compute_buckling(lam, panel, loads={"Nx": 100.0, "Nxy": 10.0})
+    d = env["data"]
+    assert d["convergence"]["converged"] is True and d["convergence"]["gap"] < 1e-6
+    assert not [w for w in env["warnings"] if w["field"] == "convergence.gap"]
+    assert d["reversed_load_set"]["convergence_gap"] == pytest.approx(3.274, rel=1e-3)
+    (w,) = _w130(env, "reversed_load_set.convergence_gap", "움직인다")
+    assert "327.42%" in w["message"]
+    # 전단이 더 작아 반대 가지가 아예 없으면 경고도 없다
+    quiet = srv.compute_buckling(lam, panel, loads={"Nx": 100.0, "Nxy": 5.0})
+    assert quiet["status"] == "ok" and quiet["data"]["reversed_load_set"] is None
+
+
+def test_tool_says_so_when_the_asked_branch_is_the_unverified_one(iso_case):
+    """인장 + 전단 7% — 이번에는 **물은 값**이 조밀 격자에만 있다. 같은 수를 두 방향에서 본다."""
+    lam, panel = iso_case
+    env = srv.compute_buckling(lam, panel, loads={"Nx": -100.0, "Nxy": 7.0})
+    assert env["data"] is not None, env["errors"]              # E501 이었다
+    d = env["data"]
+    assert d["convergence"]["gap"] == 1.0 and d["convergence"]["converged"] is False
+    assert len(_w130(env, "convergence.gap", "담지 못했다")) == 1
+    assert len(_w130(env, "shear_sign_reversed.convergence_gap", "담지 못했다")) == 1
+    mirror = srv.compute_buckling(lam, panel, loads={"Nx": 100.0, "Nxy": -7.0})["data"]
+    assert d["critical"]["multiplier"] == pytest.approx(
+        mirror["reversed_load_set"]["multiplier"], rel=1e-9)
+    assert d["reversed_load_set"]["convergence_gap"] == pytest.approx(
+        mirror["convergence"]["gap"], rel=1e-6)
+
+
+def test_tool_coupled_fsdt_block_reports_its_own_branch():
+    """비등방(D16≠0) — 결합 FSDT 블록도 주어진 부호의 간격을 싣고, 못 쟀으면 1.0 이다."""
+    panel = {"Lx": 2000.0, "Ly": 2000.0}
+    lost = srv.compute_buckling(_ud(30.0), panel, loads={"Nx": -300.0, "Nxy": 21.0})
+    assert lost["data"] is not None, lost["errors"]            # E501 이었다
+    fs = lost["data"]["transverse_shear_fsdt"]
+    assert fs["coupled"] is True and fs["converged"] is False and fs["convergence_gap"] == 1.0
+    assert len(_w130(lost, "convergence.gap", "담지 못했다")) == 1
+    json.dumps(lost, allow_nan=False)
+    held = srv.compute_buckling(_ud(30.0), panel, loads={"Nx": -300.0, "Nxy": 30.0})
+    d = held["data"]
+    assert d["transverse_shear_fsdt"]["convergence_gap"] > 1.0     # 잰 값이다(실측 3.39)
+    assert len(_w130(held, "convergence.gap", "움직인다")) == 1
+    # 뒤집은 전단 부호의 값도 제 간격으로 말한다 — 전에는 이 값의 비수렴을 알리지 않았다
+    assert d["shear_sign_reversed"]["convergence_gap"] > 1.0
+    assert len(_w130(held, "shear_sign_reversed.convergence_gap", "움직인다")) == 1
+
+
+@pytest.mark.parametrize("pct", [7.0, 10.0])
+def test_strength_gate_answers_compression_with_a_little_shear(pct):
+    """강도 도구의 좌굴 관문도 같은 커널을 쓴다 — 7% 는 E501 이었고 10% 는 수렴한 값에
+    "330.83% 움직인다" 를 붙였다."""
+    env = srv.recover_ply_stresses(_ud(0.0), loads={"N": [-100.0, 0.0, pct]},
+                                   panel={"Lx": 200.0, "Ly": 200.0})
+    assert env["data"] is not None, env["errors"]
+    blk = env["data"]["governing_mode"]["buckling"]
+    assert blk["converged"] is True and blk["convergence_gap"] < 1e-5
+    assert blk["transverse_shear_fsdt"]["converged"] is True
+    assert not _w130(env, "governing_mode.buckling", "움직인다")
+    assert not _w130(env, "governing_mode.buckling", "담지 못했다")
+
+
+def test_strength_gate_flags_both_signs_when_the_coarse_grid_misses_them():
+    env = srv.recover_ply_stresses(_ud(30.0), loads={"N": [300.0, 0.0, 21.0]},
+                                   panel={"Lx": 2000.0, "Ly": 2000.0})
+    assert env["data"] is not None, env["errors"]              # E501 이었다
+    blk = env["data"]["governing_mode"]["buckling"]
+    assert blk["converged"] is False and blk["convergence_gap"] == 1.0
+    lost = _w130(env, "governing_mode.buckling", "담지 못했다")
+    assert len(lost) == 2
+    assert "multiplier 의" in lost[0]["message"]
+    assert "multiplier_shear_reversed 의" in lost[1]["message"]
+    moving = srv.recover_ply_stresses(_ud(30.0), loads={"N": [300.0, 0.0, 30.0]},
+                                      panel={"Lx": 2000.0, "Ly": 2000.0})
+    marks = [w["message"] for w in _w130(moving, "governing_mode.buckling", "움직인다")]
+    assert len(marks) == 2 and "multiplier_shear_reversed 는" in marks[1]
+
+
+def test_thermal_restrained_buckling_answers_when_the_reversed_branch_is_lost():
+    """열 구속 반력 좌굴 — 이 호출은 E501 이었다. 블록은 주어진 부호의 간격을 싣는다."""
+    env = srv.compute_thermal_response(_ud(30.0), delta_T=50.0,
+                                       panel={"Lx": 1600.0, "Ly": 200.0})
+    assert env["data"] is not None, env["errors"]
+    ws = env["data"]["restrained_buckling"]["with_shear"]
+    assert 0.0 < ws["multiplier"] < 1.0
+    assert 0.0 < ws["convergence_gap"] < 1.0e-2

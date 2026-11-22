@@ -250,7 +250,11 @@ def fsdt_full_matrices(Dm: np.ndarray, a55: float, a44: float, a: float, b: floa
 
 def fsdt_coupled_multiplier(Dm: np.ndarray, a55: float, a44: float, a: float, b: float,
                             nx: float, ny: float, nxy: float) -> dict | None:
-    """D16/D26 이 있는 적층의 **정확한** FSDT 좌굴 배수 — 두 격자로 수렴까지 낸다."""
+    """D16/D26 이 있는 적층의 **정확한** FSDT 좌굴 배수 — 두 격자로 수렴까지 낸다.
+
+    조밀 격자에 좌굴 고유값이 없으면 None 이다. 거친 격자만 없으면 `buckling_multiplier` 와
+    같은 약속으로 `multiplier_coarse` 를 비우고 간격을 1.0 으로 적는다(§22.10).
+    """
     m_c, n_c = fsdt_term_counts(a, b, RITZ_TERMS_BASE)
     m_f, n_f = fsdt_term_counts(a, b, RITZ_PROBE_BASE)
     out: dict = {"terms": [int(m_f), int(n_f)], "terms_coarse": [int(m_c), int(n_c)],
@@ -264,15 +268,18 @@ def fsdt_coupled_multiplier(Dm: np.ndarray, a55: float, a44: float, a: float, b:
         mu, vecs = sol
         mask, _ = _signed_modes(mu)
         if not mask.any():
-            return None
+            if key == "fine":
+                return None
+            vals[key] = None
+            continue
         sel = np.flatnonzero(mask)
         j = sel[np.argmax(mu[sel])]
         # 지배 모드는 **w 성분**에서 읽는다 (앞 MN 개)
         vals[key] = (float(1.0 / mu[j]),
                      _dominant_mode(vecs[: mt * nt, j], mt, nt), (mt, nt))
     (lam_f, mode_f, (mt_f, nt_f)) = vals["fine"]
-    (lam_c, _, _) = vals["coarse"]
-    gap = abs(lam_f - lam_c) / abs(lam_f) if lam_f != 0.0 else float("inf")
+    lam_c = None if vals["coarse"] is None else vals["coarse"][0]
+    gap = 1.0 if lam_c is None else abs(lam_f - lam_c) / abs(lam_f)
     out.update({
         "multiplier": lam_f, "mode": mode_f,
         "multiplier_coarse": lam_c, "convergence_gap": gap,
@@ -476,9 +483,14 @@ def basis_multiplier(Dm: np.ndarray, a: float, b: float,
         if f is None:
             res[key] = None
             continue
-        gap = abs(f["multiplier"] - c["multiplier"]) / abs(f["multiplier"])
+        # 거친 격자가 이 부호의 좌굴을 **아예 담지 못할** 수 있다 — 인장이 섞이면 주름 파장이
+        # 짧아진다(§22.10). 그때 거친 배수는 ∞ 라 간격을 잴 수 없다. 잴 수 없는 것을 0 으로
+        # 두면 수렴했다는 말이 되므로 **1.0(100%)** 으로 적고 `multiplier_coarse` 를 비운다
+        gap = (1.0 if c is None else
+               abs(f["multiplier"] - c["multiplier"]) / abs(f["multiplier"]))
         worst = max(worst, gap)
-        res[key] = {**f, "multiplier_coarse": c["multiplier"], "convergence_gap": gap,
+        res[key] = {**f, "multiplier_coarse": None if c is None else c["multiplier"],
+                    "convergence_gap": gap,
                     "mode_at_basis_edge": bool(
                         f["mode"][0] >= RITZ_EDGE_FRACTION * mt_f
                         or f["mode"][1] >= RITZ_EDGE_FRACTION * nt_f)}
@@ -552,6 +564,10 @@ def buckling_multiplier(Dm: np.ndarray, a: float, b: float,
 
     Ritz 는 상계다 — 참값은 보고값 **아래**다. 비등방(D16≠0)은 사인 기저가 비틀림 커플링을
     잘 못 담아 M=N=64 에서도 값이 움직인다. 한 격자만 쓰면 그 사실이 응답에서 사라진다.
+
+    꼭대기의 `convergence_gap`·`converged` 는 **두 가지 중 나쁜 쪽**이다. 한 가지만 보고하는
+    자리는 그 가지의 `convergence_gap` 을 읽어야 한다 — 압축에 전단을 조금 섞으면 반대 가지는
+    인장이 지배하는 다른 하중 경우라, 그쪽 사정이 주어진 가지의 답을 가린다(§22.10).
     """
     m_c, n_c = term_counts(a, b, RITZ_TERMS_BASE)
     m_f, n_f = term_counts(a, b, RITZ_PROBE_BASE)
@@ -574,12 +590,15 @@ def buckling_multiplier(Dm: np.ndarray, a: float, b: float,
         if f is None:
             res[key] = None
             continue
-        gap = abs(f["multiplier"] - c["multiplier"]) / abs(f["multiplier"])
+        # 거친 격자가 이 부호를 담지 못하면 간격을 잴 수 없다 — `basis_multiplier` 와 같은
+        # 약속으로 1.0 을 적고 `multiplier_coarse` 를 비운다(§22.10)
+        gap = (1.0 if c is None else
+               abs(f["multiplier"] - c["multiplier"]) / abs(f["multiplier"]))
         worst = max(worst, gap)
         res[key] = {
             "multiplier": f["multiplier"],
             "mode": f["mode"],
-            "multiplier_coarse": c["multiplier"],
+            "multiplier_coarse": None if c is None else c["multiplier"],
             "convergence_gap": gap,
             "mode_at_basis_edge": bool(
                 f["mode"][0] >= RITZ_EDGE_FRACTION * fine["terms"][0]

@@ -513,6 +513,13 @@ R1 이 이 길이다). 이때 `slow_crack_growth` 의 정적 피로 게이트를
 **`convergence` 를 반드시 읽는다.** Ritz 는 **상계**라 참값이 보고값 아래에 있다(비보수).
 - `converged: false` → 항수를 늘릴 때 값이 아직 움직인다. 비등방에서 자주 뜬다
 - `gap` → 거친 격자와 조밀 격자의 차이, 남은 비수렴의 크기
+- **`convergence` 는 `critical.multiplier` 의 것이다.** `reversed_load_set`·`shear_sign_reversed`
+  는 각자 `convergence_gap` 을 싣고, 수렴하지 않았으면 그 칸에 W130 이 붙는다. 압축에 전단을
+  조금 섞으면 `reversed_load_set`(하중 전체를 뒤집은 **인장 지배** 경우)이 수렴하지 않는 것이
+  흔하다 — critical 의 답과는 상관없다
+- 간격이 **정확히 1.0** 이고 W130 이 "아예 담지 못했다" 면 거친 격자가 그 좌굴 모드를 담지 못해
+  수렴을 **잴 수 없었다**는 표지다(`multiplier_coarse` 를 읽는 커널에서는 `null`). 그 값은
+  상한으로만 볼 것
 - `critical.mode` 가 기저 끝을 밀면 W130 — 담지 못한 더 높은 모드가 참 임계일 수 있다
   (아주 세장한 띠, 종횡비 200 에서 실측 +17.4%)
 
@@ -534,7 +541,8 @@ SSSS 에서 정확히 담고(§27) 다른 경계에서는 지시값이다. 자�
 **전단 섞인 좌굴 블록에서 더 볼 것**
 - `driven_by: "shear"` → 축 성분은 압축이 아니고 전단만으로 좌굴한다
 - `multiplier_shear_reversed` → 전단 부호를 뒤집은 값. 갈리면 W130 이 뜬다
-- `converged: false` → Ritz 가 아직 수렴 안 했다. 상계라 참 여유는 더 작다(비보수)
+- `converged: false` → 주어진 전단 부호의 값이 아직 수렴 안 했다. 상계라 참 여유는 더
+  작다(비보수). `multiplier_shear_reversed` 의 비수렴은 W130 으로 따로 온다
 - `shear_flexibility_applied` → 1/(1+R_s) 를 보수 쪽으로만 걸었다. 전단 FSDT 해는 아직 없다
 
 **열 구속에서는** `restrained_buckling.with_shear` 와 `governing_load_factor` 를 본다.
@@ -632,8 +640,8 @@ W130 은 대개 뜨지 않는다 — **전단 부호를 모르면 언제나 `gov
 않으므로 접어도 옳지만 값이 상계다(§17 — +0.6% ~ +11.2%). 고정·혼합 경계의 압축은
 `loads={"Nx":…}` 가 낫다 — 등방 정사각 SSCC 가 1항 `k = 7.778`, 다항 `7.6931`, 정해 `7.6913` 이다.
 
-**`converged` 가 말하는 것.** `convergence.gap`(두 격자의 차)이 1e-3 이하라는 뜻이다. 참오차와
-같은 말이 아니다 —
+**`converged` 가 말하는 것.** `critical.multiplier` 의 `convergence.gap`(두 격자의 차)이 1e-3
+이하라는 뜻이다. 참오차와 같은 말이 아니다 —
 - D16=D26=0 이면 gap 이 참오차의 약 2배(고정·혼합 변) ~ 5배(SSSS)다. gap 을 오차의 상한으로
   읽어도 된다. 고정단이 낀 전단은 `converged: false` 가 흔하지만 그때도 참오차는 gap 의 절반쯤이다
 - **D16/D26 이 있고 단순지지 변이 있으면 참오차가 gap 보다 크다**(D16/D11 = 0.3 에서 2 ~ 2.8배).

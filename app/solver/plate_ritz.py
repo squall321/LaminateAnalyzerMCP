@@ -107,6 +107,25 @@ def fsdt_mode_stiffness(Dm: np.ndarray, a55: float, a44: float,
     return num / den
 
 
+def half_waves(a: float, b: float, Dm: np.ndarray | None = None,
+               basis: tuple[str, str] | None = None) -> tuple[float, float]:
+    """두 방향에 들어가는 반파 수의 어림 — 짧은 변 방향이 1 이다 (§22.9).
+
+    기하 종횡비와 유효 종횡비 중 큰 쪽에 그 방향에 나란한 변 쌍의 계수(`BASIS_WAVES`)를
+    곱한다. 삼각 기저의 항수(`term_counts`)와 다항 기저의 차수(§26)가 함께 쓴다.
+    """
+    s = min(a, b)
+    rx, ry = a / s, b / s
+    if Dm is not None:
+        ae, be = a / float(Dm[0, 0]) ** 0.25, b / float(Dm[1, 1]) ** 0.25
+        se = min(ae, be)
+        rx, ry = max(rx, ae / se), max(ry, be / se)
+    if basis is not None:
+        # 한 방향의 반파장은 **그 방향에 나란한 변**(다른 축의 변 쌍)의 구속이 정한다
+        rx, ry = rx * BASIS_WAVES[basis[1]], ry * BASIS_WAVES[basis[0]]
+    return rx, ry
+
+
 def term_counts(a: float, b: float, base: int = RITZ_TERMS_BASE,
                 Dm: np.ndarray | None = None,
                 basis: tuple[str, str] | None = None) -> tuple[int, int]:
@@ -119,15 +138,7 @@ def term_counts(a: float, b: float, base: int = RITZ_TERMS_BASE,
     단순지지로 본다. 항수는 기하 규칙보다 **줄지 않는다** — 유효 종횡비가 더 작으면 기하
     종횡비를 쓴다. 그래서 고친 뒤의 기저가 고치기 전 기저를 품고, 값은 내려가기만 한다.
     """
-    s = min(a, b)
-    rx, ry = a / s, b / s
-    if Dm is not None:
-        ae, be = a / float(Dm[0, 0]) ** 0.25, b / float(Dm[1, 1]) ** 0.25
-        se = min(ae, be)
-        rx, ry = max(rx, ae / se), max(ry, be / se)
-    if basis is not None:
-        # 한 방향의 반파장은 **그 방향에 나란한 변**(다른 축의 변 쌍)의 구속이 정한다
-        rx, ry = rx * BASIS_WAVES[basis[1]], ry * BASIS_WAVES[basis[0]]
+    rx, ry = half_waves(a, b, Dm, basis)
     per = RITZ_TERMS_PER_AR * base / RITZ_TERMS_BASE
     m = min(RITZ_TERMS_CAP, max(base, int(np.ceil(per * rx))))
     n = min(RITZ_TERMS_CAP, max(base, int(np.ceil(per * ry))))

@@ -771,22 +771,23 @@ def test_tool_still_refuses_boundaries_it_cannot_solve(iso_case, boundary):
     assert env["errors"][0]["field"] == "boundary"
 
 
-def test_tool_clamped_fsdt_is_marked_indicative(iso_case):
-    """고정단 기저의 FSDT 는 담지 않았다 — 정확하다고 말하지 않는다."""
+def test_tool_clamped_fsdt_is_solved(iso_case, sandwich):
+    """고정단의 FSDT 를 이제 **푼다**(§26) — 전에는 강성비를 건 지시값(exact: false)이었다.
+
+    무른 코어 샌드위치 전단은 코어 크림핑이 지배해 경계가 거의 상관없다. 옛 지시값(CPT × 단순지지
+    모드의 강성비)은 그 사실을 몰라 CCCC 에서 1.81배 비보수였다.
+    """
     _, panel = iso_case
-    core = {"type": "orthotropic_2d", "E1": 80.0, "E2": 80.0, "G12": 30.0, "nu12": 0.3,
-            "G13": 40.0, "G23": 16.0}
-    face = {"type": "orthotropic_2d", "E1": 70000.0, "E2": 70000.0, "G12": 26000.0,
-            "nu12": 0.33, "G13": 26000.0, "G23": 26000.0}
-    sw = {"unit_system": "SI_mm", "laminae": [
-        {"material": face, "angle_deg": 0.0, "thickness": 0.5},
-        {"material": core, "angle_deg": 0.0, "thickness": 10.0},
-        {"material": face, "angle_deg": 0.0, "thickness": 0.5}]}
-    d = srv.compute_buckling(sw, panel, loads={"Nxy": 1.0}, boundary="clamped")["data"]
+    ss = srv.compute_buckling(sandwich, panel, loads={"Nxy": 1.0})["data"]
+    d = srv.compute_buckling(sandwich, panel, loads={"Nxy": 1.0}, boundary="clamped")["data"]
     fs = d["transverse_shear_fsdt"]
-    assert fs["exact"] is False
-    assert "고정단 기저의 FSDT 는 넣지 않았다" in fs["definition"]
-    assert fs["multiplier"] < d["critical"]["multiplier"]
+    assert fs["exact"] is True and fs["basis"] == "integrated_legendre" and fs["mode"] is None
+    assert "다항 기저" in fs["definition"]
+    # 고정단은 단순지지보다 약할 수 없다 — 단순지지 정확해가 하한이다
+    assert ss["transverse_shear_fsdt"]["multiplier"] <= fs["multiplier"] < d["critical"]["multiplier"]
+    assert d["governing_multiplier"]["value"] == pytest.approx(fs["multiplier"])
+    old = d["critical"]["multiplier"] * d["transverse_shear"]["buckling_factor"]
+    assert old / fs["multiplier"] > 1.8                          # 옛 지시값의 비보수(실측 1.81배)
 
 
 def test_tool_clamped_determinism(iso_case):
@@ -1730,3 +1731,155 @@ def test_gate_and_thermal_blocks_warn_about_their_fsdt_value():
     therm = srv.compute_thermal_response(_ud(30.0), delta_T=50.0, panel=panel)
     assert len(_w130(therm, "restrained_buckling.buckling",
                      "transverse_shear_fsdt.multiplier 은")) == 1
+
+
+# ── 고정·혼합 경계의 FSDT — 다항(적분 Legendre) Mindlin p-Ritz (§26) ───────────────
+from app.solver import plate_mindlin as MIND  # noqa: E402
+from numpy.polynomial import legendre as _LG  # noqa: E402
+
+
+def _mindlin_energy_by_quadrature(Dm, a55, a44, a, b, pairs, p, q, coeff, loads, nq=24):
+    """커널의 Gram 닫힌 식 · 크로네커 순서 · 블록 배치를 거치지 않는 길 — 기저를 구적점에서
+    직접 계산해 에너지 밀도를 적분한다. 교차 블록의 미분 차수를 한 번 틀린 적이 있다(D16 항)."""
+    xi, wq = _LG.leggauss(nq)
+
+    def axis(rows, length):
+        val = np.array([_LG.legval(xi, r) for r in rows])
+        der = np.array([_LG.legval(xi, _LG.legder(r)) for r in rows]) * (2.0 / length)
+        return val, der
+
+    spaces = {"w": (MIND._axis_space(p, pairs[0], False), MIND._axis_space(q, pairs[1], False)),
+              "fx": (MIND._axis_space(p, pairs[0], True), MIND._axis_space(q, pairs[1], False)),
+              "fy": (MIND._axis_space(p, pairs[0], False), MIND._axis_space(q, pairs[1], True))}
+    fields, start = {}, 0
+    for name in ("w", "fx", "fy"):
+        (vx, dx), (vy, dy) = axis(spaces[name][0], a), axis(spaces[name][1], b)
+        c = coeff[start:start + vx.shape[0] * vy.shape[0]].reshape(vx.shape[0], vy.shape[0])
+        start += c.size
+        fields[name] = (vx.T @ c @ vy, dx.T @ c @ vy, vx.T @ c @ dy)    # 값 · ∂x · ∂y
+    w, fx, fy = fields["w"], fields["fx"], fields["fy"]
+    kap = np.stack([fx[1], fy[2], fx[2] + fy[1]])
+    dens = (np.einsum("i...,ij,j...->...", kap, Dm, kap)
+            + a55 * (w[1] + fx[0]) ** 2 + a44 * (w[2] + fy[0]) ** 2)
+    nx, ny, nxy = loads
+    geo = nx * w[1] ** 2 + ny * w[2] ** 2 + 2.0 * nxy * w[1] * w[2]
+    jac = np.outer(wq, wq) * (a / 2.0) * (b / 2.0)
+    return float(np.sum(dens * jac)), float(np.sum(geo * jac))
+
+
+@pytest.mark.parametrize("pairs", [("CS", "SC"), ("CC", "SS"), ("SS", "CC")])
+def test_mindlin_matrices_match_energy_integration(pairs):
+    k, g = MIND.matrices(ANI, 30.0, 20.0, 1.3, 0.8, pairs, 1.0, 0.4, 0.7, 6, 5)
+    rng = np.random.default_rng(7)
+    for _ in range(3):
+        c = rng.standard_normal(k.shape[0])
+        u, v = _mindlin_energy_by_quadrature(ANI, 30.0, 20.0, 1.3, 0.8, pairs, 6, 5, c,
+                                             (1.0, 0.4, 0.7))
+        assert c @ k @ c == pytest.approx(u, rel=1e-11)
+        assert c @ g @ c == pytest.approx(v, rel=1e-11)
+
+
+def _levy_mindlin(Dm, a55, a44, a, b, pairs, nx, ny, nmax=8):
+    if pairs[1] == "SS":
+        return min(ORA.levy_mindlin(Dm, a55, a44, a, b, pairs[0], n, nx, ny)
+                   for n in range(1, nmax + 1))
+    swapped = np.array([[Dm[1, 1], Dm[0, 1], 0.0], [Dm[0, 1], Dm[0, 0], 0.0],
+                        [0.0, 0.0, Dm[2, 2]]])
+    return min(ORA.levy_mindlin(swapped, a44, a55, b, a, pairs[1], n, ny, nx)
+               for n in range(1, nmax + 1))
+
+
+@pytest.mark.parametrize("pairs", [("CC", "SS"), ("CS", "SS"), ("SS", "CC"), ("SS", "SC")])
+@pytest.mark.parametrize("Dm,S", [(ISO, 50.0), (ORT, 20.0)], ids=["iso", "ort"])
+@pytest.mark.parametrize("loads", [(1.0, 0.0), (0.0, 1.0), (1.0, 0.5)])
+def test_mindlin_finds_the_strong_form_levy_solution(Dm, S, pairs, loads):
+    """한 축이 단순지지면 회전 두 장까지 강형 상미분 방정식으로 풀린다(독립 오라클)."""
+    a55, a44 = S * Dm[0, 0], 0.6 * S * Dm[0, 0]
+    exact = _levy_mindlin(Dm, a55, a44, 1.5, 1.0, pairs, *loads)
+    got = MIND.fsdt_multiplier(Dm, a55, a44, 1.5, 1.0, *loads, 0.0, pairs)["positive"]
+    assert exact * (1.0 - 1e-9) <= got["multiplier"] <= exact * (1.0 + 1e-5)   # 상계
+    assert got["convergence_gap"] < 1e-3
+
+
+def test_levy_mindlin_oracle_reproduces_the_exact_simply_supported_fsdt():
+    """오라클부터 묶는다 — 단순지지는 §23 의 모드별 정확해가 있다."""
+    a55, a44 = 50.0 * ORT[0, 0], 30.0 * ORT[0, 0]
+    exact = R.buckling_multiplier(ORT, 1.5, 1.0, 1.0, 0.3, 0.0,
+                                  transverse_shear=(a55, a44))["positive"]["multiplier"]
+    assert _levy_mindlin(ORT, a55, a44, 1.5, 1.0, ("SS", "SS"), 1.0, 0.3) == pytest.approx(
+        exact, rel=1e-9)
+
+
+@pytest.mark.parametrize("pairs", [("CC", "CC"), ("CS", "SC"), ("SC", "SS")])
+@pytest.mark.parametrize("loads", [(1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.3, 0.5)])
+def test_mindlin_thin_limit_is_the_classical_plate(pairs, loads):
+    """전단 강성이 아주 크면 다항 CPT 오라클로 간다 — D16·D26 이 있는 판으로 본다.
+
+    남는 차이는 기저 크기다(커널 차수 14 대 오라클 16 — 실측 최대 1.7e-4).
+    """
+    got = MIND.fsdt_multiplier(ANI, 1e8 * ANI[0, 0], 0.8e8 * ANI[0, 0], 1.5, 1.0, *loads,
+                               pairs)["positive"]["multiplier"]
+    assert got == pytest.approx(ORA.poly_ritz(ANI, 1.5, 1.0, pairs, *loads, n=16)[0], rel=2e-4)
+
+
+def test_mindlin_reproduces_the_simply_supported_exact_fsdt():
+    for S in (10.0, 1e3):
+        got = MIND.fsdt_multiplier(ISO, S, 0.8 * S, 1.5, 1.0, 1.0, 0.0, 0.0, ("SS", "SS"))
+        exact = R.buckling_multiplier(ISO, 1.5, 1.0, 1.0, 0.0, 0.0, transverse_shear=(S, 0.8 * S))
+        assert got["positive"]["multiplier"] == pytest.approx(
+            exact["positive"]["multiplier"], rel=1e-8)
+
+
+@pytest.mark.parametrize("pairs,symmetric", [(("SS", "CC"), True), (("CC", "CS"), True),
+                                             (("CS", "CS"), False)])
+def test_mindlin_shear_sign_matters_only_when_both_pairs_are_one_sided(pairs, symmetric):
+    """변 쌍 하나라도 대칭이면 그 축 거울상이 같은 판이라 Nxy 부호가 답을 바꾸지 않는다 —
+    도구는 그때 뒤집은 부호를 다시 풀지 않는다."""
+    p = MIND.fsdt_multiplier(ISO, 50.0, 40.0, 1.5, 1.0, 1.0, 0.2, 0.6, pairs)["positive"]
+    m = MIND.fsdt_multiplier(ISO, 50.0, 40.0, 1.5, 1.0, 1.0, 0.2, -0.6, pairs)["positive"]
+    if symmetric:
+        assert m["multiplier"] == pytest.approx(p["multiplier"], rel=1e-12)
+    else:
+        assert abs(m["multiplier"] / p["multiplier"] - 1.0) > 1e-2
+
+
+def test_mindlin_degrees_respect_the_dof_cap_and_nest():
+    for a, pairs in ((1.0, ("CC", "CC")), (8.0, ("CS", "CS")), (36.0, ("SS", "CC"))):
+        coarse, fine, limited = MIND.degrees(ISO, a, 1.0, pairs)
+        sx, sy = pairs[0].count("S"), pairs[1].count("S")
+        assert fine[0] * fine[1] + (fine[0] + sx) * fine[1] + fine[0] * (fine[1] + sy) \
+            <= MIND.MINDLIN_DOF_CAP
+        assert coarse[0] < fine[0] and coarse[1] < fine[1]       # 거친 공간이 조밀 공간에 품긴다
+        assert limited is (a > 20.0)
+
+
+def test_tool_mixed_boundary_fsdt_solves_both_shear_signs(sandwich):
+    """두 방향 모두 한쪽 변만 고정이면 Nxy 부호가 답을 바꾼다 — 뒤집은 부호를 따로 푼다."""
+    d = srv.compute_buckling(sandwich, {"Lx": 300.0, "Ly": 200.0}, loads={"Nxy": 1.0},
+                             boundary="CSCS")["data"]
+    fs = d["transverse_shear_fsdt"]
+    assert fs["exact"] is True and fs["basis"] == "integrated_legendre"
+    assert "convergence_gap_shear_reversed" in fs
+    cands = [d["critical"]["multiplier"], fs["multiplier"], fs["multiplier_shear_reversed"]]
+    if d.get("reversed_load_set"):
+        cands.append(d["reversed_load_set"]["multiplier"])
+    assert d["governing_multiplier"]["value"] == pytest.approx(min(cands))
+
+
+def test_tool_thin_plate_keeps_the_stiffness_ratio(iso_case):
+    """보정이 1e-6 보다 작으면 풀지 않는다 — 반올림이 보정을 덮을 수 있는 크기다."""
+    lam, _ = iso_case
+    thin = {"unit_system": "SI_mm", "laminae": [dict(lam["laminae"][0], thickness=0.2)]}
+    d = srv.compute_buckling(thin, {"Lx": 2000.0, "Ly": 2000.0}, loads={"Nx": 1.0},
+                             boundary="CCCC")["data"]
+    assert d["transverse_shear"]["R_s"] < MIND.MINDLIN_RS_FLOOR
+    fs = d["transverse_shear_fsdt"]
+    assert fs["exact"] is False and "보정이 아주 작아" in fs["definition"]
+    assert fs["multiplier"] == pytest.approx(d["critical"]["multiplier"], rel=1e-6)
+
+
+def test_tool_mindlin_determinism(sandwich):
+    one, two = (json.dumps(srv.compute_buckling(sandwich, {"Lx": 300.0, "Ly": 200.0},
+                                                loads={"Nx": 1.0, "Nxy": 0.4}, boundary="CSSC"),
+                           sort_keys=True, ensure_ascii=False) for _ in range(2))
+    assert one == two

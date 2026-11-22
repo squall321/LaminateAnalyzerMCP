@@ -8,6 +8,7 @@
 - `poly_ritz` — 전단·비등방용. 경계를 만족하는 **다항식** 기저 `(1+ξ)^p(1−ξ)^q·P_i(ξ)` 의
   Ritz 다. 적분은 Gauss 구적(다항식이라 정확)이다. 삼각 기저보다 훨씬 빨리 수렴해서
   (등방 CCCC 압축: 10항이 1e-6) 같은 상계끼리 비교해도 기준이 된다.
+- `levy_mindlin` — `levy_cpt` 의 FSDT 판. 회전 두 장까지 강형 상미분 방정식으로 푼다.
 - `poly_freq` — 같은 기저의 자유 진동. 운영의 진동수는 보 고유함수 **1항** Ritz 라 이 기저와
   겹치는 코드가 없다(등방 정사각 CCCC 1차 비 1.82303 — 문헌 35.985/19.739).
 """
@@ -51,6 +52,41 @@ def levy_cpt(Dm, L_free, L_ss, pair, n_wave, n_free_load, n_ss_load, N=48) -> fl
         B[r0, :] = 0.0
         A[r1, :] = (D1 if kind == "C" else D2)[r0, :]
         B[r1, :] = 0.0
+    mu = np.linalg.eigvals(np.linalg.solve(A, B))
+    mu = mu[np.abs(mu.imag) < 1e-9 * np.abs(mu.real).max()].real
+    return float(1.0 / mu[mu > 0].max())
+
+
+def levy_mindlin(Dm, a55, a44, L_free, L_ss, pair, n_wave, n_free_load, n_ss_load,
+                 N=48) -> float:
+    """`levy_cpt` 의 FSDT(Mindlin) 판 — 평형 방정식 셋을 **강형 그대로** 선점법으로 푼다.
+
+    단순지지 축을 w = W sin βy · φ자유 = X sin βy · φ단순 = Y cos βy 로 분리한다(hard 단순지지 —
+    단순지지 변에서 접선 회전이 0). 남은 축의 상미분 방정식은
+        A55(W″+X′) − βA44(βW+Y)          = λ(n자유·W″ − β²·n단순·W)
+        D11 X″ − (β²D66+A55)X − A55 W′ − β(D12+D66)Y′ = 0
+        D66 Y″ − (β²D22+A44)Y + β(D12+D66)X′ − βA44 W = 0
+    이다. 끝단은 고정 W=X=Y=0, 단순지지 W=Y=0·X′=0(모멘트 0). Dm·a55(남은 축의 횡전단)·
+    a44(단순지지 축의 횡전단)는 **(남은 축, 단순지지 축)** 순서다. D16·D26 · 전단 하중은 다루지 않는다.
+    """
+    d11, d12, d22, d66 = Dm[0, 0], Dm[0, 1], Dm[1, 1], Dm[2, 2]
+    D, _x = cheb(N)
+    D1 = (2.0 / L_free) * D
+    D2 = D1 @ D1
+    be = n_wave * np.pi / L_ss
+    I = np.eye(N + 1)
+    Z = np.zeros_like(I)
+    A = np.block([[a55 * D2 - be ** 2 * a44 * I, a55 * D1, -be * a44 * I],
+                  [-a55 * D1, d11 * D2 - (be ** 2 * d66 + a55) * I, -be * (d12 + d66) * D1],
+                  [-be * a44 * I, be * (d12 + d66) * D1, d66 * D2 - (be ** 2 * d22 + a44) * I]])
+    B = np.block([[n_free_load * D2 - be ** 2 * n_ss_load * I, Z, Z], [Z, Z, Z], [Z, Z, Z]])
+    n1 = N + 1
+    # 좌표 0 ↔ 절점 N ; 좌표 L ↔ 절점 0. 블록마다 끝 행을 경계조건으로 바꾼다
+    for kind, r in zip(pair, (N, 0)):
+        for blk, row in ((0, I[r]), (1, I[r] if kind == "C" else D1[r]), (2, I[r])):
+            A[blk * n1 + r, :] = 0.0
+            A[blk * n1 + r, blk * n1:(blk + 1) * n1] = row
+            B[blk * n1 + r, :] = 0.0
     mu = np.linalg.eigvals(np.linalg.solve(A, B))
     mu = mu[np.abs(mu.imag) < 1e-9 * np.abs(mu.real).max()].real
     return float(1.0 / mu[mu > 0].max())

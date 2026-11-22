@@ -579,8 +579,8 @@ def compute_buckling(
     순서가 값을 가르는 것은 **두 방향 모두 한쪽만 고정**인 코드다. CSCS(≡SCSC)와 CSSC(≡SCCS)는
     전단이나 D16/D26 이 있으면 다른 판이고, 이 넷은 D16/D26 없이도 전단 부호에 따라 값이
     갈린다. 한 방향만 한쪽 고정이면 뒤집어도 같은 판이다(CSSS≡SCSS, 180° 회전).
-    횡전단은 SSSS 에서 정확히 담고(§23) 고정단이 낀 경계에서는 지시값만 낸다
-    (transverse_shear_fsdt.exact).
+    횡전단(FSDT)은 SSSS 에서 삼각 기저로(§23), 고정단이 낀 경계에서 다항 기저로(§26) 풀어
+    transverse_shear_fsdt 에 넣는다(exact: true — 보정이 1e-6 보다 작으면 강성비만 건다).
     """
     return _guarded(PIPE.run_buckling, laminate, panel=panel, load_ratio=load_ratio,
                     boundary=boundary, loads=loads,

@@ -1464,9 +1464,13 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
         # 다시 풀어 **정확한** 값을 낸다 — 전단이 없을 때 buckling_ncr_fsdt 와 1e-16 일치.
         inv_a = 1.0 / units.FROM_SI[si.unit_system]["A"]
         a55_si, a44_si = flex["A55"] * inv_a, flex["A44"] * inv_a
+        from app.solver import plate_mindlin as MIND
+        # 고정·혼합 경계는 회전(φ)까지 같은 경계의 **다항 기저**로 펴서 푼다(§26). 보정이 1e-6
+        # 보다 작으면 풀이의 반올림이 보정을 덮을 수 있어 풀지 않는다 — 강성비로 충분하다
+        mindlin = not simple and flex["R_s"] >= MIND.MINDLIN_RS_FLOOR
         if not simple:
-            # 고정단이 낀 기저의 FSDT 는 넣지 않았다 — 회전(φ)도 같은 경계의 기저로 전개해야 한다
-            fs = None
+            fs = (MIND.fsdt_multiplier(D_use, a55_si, a44_si, a, b, nx * to_si, ny * to_si,
+                                       nxy * to_si, pairs) if mindlin else None)
         elif twisted:
             # 커플링이 회전(φ) 블록에서 모드를 묶으므로 **3MN 결합 풀이**다(§23.4)
             cp = RITZ.fsdt_coupled_multiplier(D_use, a55_si, a44_si, a, b,
@@ -1487,7 +1491,17 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
             # 안 걸면 거꾸로다 — 각적층에서 두 부호가 실측 최대 7.7배 갈린다.
             rev = rev_res = None
             if nxy != 0.0:
-                if twisted:
+                if not simple and not twisted and not skew:
+                    # 거울상 — 변 쌍 하나라도 대칭(SS·CC)이면 그 축으로 뒤집은 판이 같은 판이고
+                    # Nxy 만 부호가 바뀐다. 다항 기저도 ξ → −ξ 에 닫혀 있어 이산 답까지 같다.
+                    # 가장 비싼 풀이(긴 판 한 번에 2 ~ 3 s)를 두 번 하지 않는다
+                    rev_res = (fs["positive"], fs)
+                elif not simple:
+                    fsr = MIND.fsdt_multiplier(D_use, a55_si, a44_si, a, b, nx * to_si,
+                                               ny * to_si, -nxy * to_si, pairs)
+                    rev_res = ((fsr["positive"], fsr)
+                               if fsr is not None and fsr.get("positive") else None)
+                elif twisted:
                     cpr = RITZ.fsdt_coupled_multiplier(D_use, a55_si, a44_si, a, b,
                                                        nx * to_si, ny * to_si, -nxy * to_si)
                     rev_res = (cpr, cpr) if cpr is not None else None
@@ -1505,12 +1519,19 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                                   <= RITZ.RITZ_CONVERGENCE_WARN),
                 "convergence_gap": fs["positive"]["convergence_gap"],
                 "exact": True, "coupled": bool(fs.get("coupled")),
+                "basis": fs.get("basis", "double_sine"),
                 "terms": fs.get("terms"), "dof": fs.get("dof"),
                 "truncated": bool(fs.get("truncated")),
                 **({"multiplier_shear_reversed": rev,
                     "convergence_gap_shear_reversed": rev_res[0]["convergence_gap"]}
                    if rev is not None else {}),
-                "definition": (("w·φx·φy 세 장을 모두 미지수로 둔 3MN 결합 풀이다 — D16/D26 이 "
+                "definition": (("w·φx·φy 세 장을 모두 경계에 맞는 **다항 기저**(적분 Legendre)로 "
+                                "펴서 푼 값이다(§26) — 고정단은 φ=0, 단순지지 변은 접선 회전 0 "
+                                "이다. 한 축이 단순지지인 판에서 강형 Lévy–Mindlin 해와 4e-6 안이다. "
+                                "다항 기저에는 반파 번호가 없어 mode 가 비어 있고 terms 는 방향마다의 "
+                                "차수다")
+                               if fs.get("basis") == "integrated_legendre" else
+                               ("w·φx·φy 세 장을 모두 미지수로 둔 3MN 결합 풀이다 — D16/D26 이 "
                                 "회전의 비틀림 곡률로 **모드 사이**를 묶어 모드별 축약이 "
                                 "성립하지 않기 때문이다(§23.4). 에너지 직접 적분으로 검산했다")
                                if fs.get("coupled") else
@@ -1533,12 +1554,16 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                                          detail=f"{name} 의 지배 모드가 기저 끝({owner['terms']})을 "
                                                 f"밀고 있다 — 담지 못한 더 짧은 모드가 참 임계일 수 "
                                                 f"있다(비보수). 횡전단이 크면 반파가 고전 판보다 짧다"))
-            if fs.get("coupled") and fs.get("truncated"):
+            if fs.get("truncated") and (fs.get("coupled") or mindlin):
                 warnings.append(item("W130", field="transverse_shear_fsdt",
-                                     detail=f"3MN 결합 풀이의 자유도 상한({RITZ.RITZ_FSDT_DOF_CAP})이 "
-                                            f"조밀 격자를 {fs['terms']} 로 줄였다 — 긴 방향은 지배 "
-                                            f"모드를 담을 만큼 남기고 짧은 방향을 줄였다(§22.9). "
-                                            f"값은 상계이고 짧은 방향의 비수렴이 남는다"))
+                                     detail=(f"3MN 결합 풀이의 자유도 상한({RITZ.RITZ_FSDT_DOF_CAP})이 "
+                                             f"조밀 격자를 {fs['terms']} 로 줄였다 — 긴 방향은 지배 "
+                                             f"모드를 담을 만큼 남기고 짧은 방향을 줄였다(§22.9). "
+                                             f"값은 상계이고 짧은 방향의 비수렴이 남는다")
+                                     if fs.get("coupled") else
+                                     (f"다항 FSDT 풀이의 자유도 상한({MIND.MINDLIN_DOF_CAP})이 차수를 "
+                                      f"{fs['terms']} 로 줄였다(짧은 방향부터, §26). 값은 상계이고 "
+                                      f"convergence_gap 이 남은 비수렴을 가리킨다")))
             if fsm < pos["multiplier"] * 0.98:
                 warnings.append(item("W130", field="transverse_shear_fsdt",
                                      detail=f"횡전단 유연성을 넣으면 좌굴 배수가 "
@@ -1547,26 +1572,26 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                                             f"는 고전 판이론 값이라 그만큼 비보수다 — 판정에는 "
                                             f"governing_multiplier 를 쓸 것"))
         if not data.get("transverse_shear_fsdt") and flex.get("buckling_factor"):
-            # 고정단이거나 결합 풀이가 실패한 자리 — 방향은 확실하므로 지시값이라도 낸다
+            # 풀지 않았거나 풀이가 고유값을 찾지 못한 자리 — 방향은 확실하므로 지시값이라도 낸다
             ind = pos["multiplier"] * flex["buckling_factor"]
             data["transverse_shear_fsdt"] = {
                 "multiplier": ind, "loads": _scaled(ind), "exact": False,
-                "definition": (("고정단 기저의 FSDT 는 넣지 않았다 — 회전(φ)도 고정단 기저로 "
-                                "전개해야 한다. 모드별 FSDT/CPT 강성비를 걸어 **보수 쪽으로만** "
-                                "쓴 지시값이다")
-                               if clamped else
-                               ("혼합 경계 기저의 FSDT 는 넣지 않았다 — 회전(φ)도 같은 경계의 "
-                                "기저로 전개해야 한다. **단순지지** 모드의 FSDT/CPT 강성비를 "
-                                "지배 기저 번호에 건 지시값이라 정확한 풀이가 아니다")
+                "definition": ((f"횡전단 보정이 아주 작아(R_s = {flex['R_s']:.2g} < "
+                                f"{MIND.MINDLIN_RS_FLOOR:g}) 다항 풀이 대신 모드별 FSDT/CPT 강성비를 "
+                                f"걸었다 — 이 크기에서는 풀이의 반올림이 보정을 덮을 수 있고, "
+                                f"강성비의 어긋남은 보정 자체보다도 작다")
+                               if not simple and not mindlin else
+                               ("다항 FSDT 풀이가 고유값을 찾지 못해 모드별 FSDT/CPT 강성비를 건 "
+                                "지시값이다")
                                if not simple else
                                ("3MN 결합 풀이가 고유값을 찾지 못해 모드별 FSDT/CPT 강성비를 "
                                 "걸어 **보수 쪽으로만** 쓴 지시값이다")),
             }
-        note = ("고정단 기저의 FSDT 는 담지 않았다 — transverse_shear_fsdt 는 강성비를 "
-                "걸어 보수 쪽으로만 쓴 지시값이다(exact: false)"
-                if clamped else
-                "혼합 경계 기저의 FSDT 는 담지 않았다 — transverse_shear_fsdt 는 단순지지 "
-                "모드의 강성비를 건 지시값이다(exact: false)"
+        note = ("고정·혼합 경계의 FSDT 는 회전(φ)까지 같은 경계의 다항 기저로 펴서 푼다(§26) — "
+                "transverse_shear_fsdt 가 그 값이다"
+                if not simple and data.get("transverse_shear_fsdt", {}).get("exact") else
+                "고정·혼합 경계인데 FSDT 를 풀지 않았다 — transverse_shear_fsdt 는 강성비를 건 "
+                "지시값이다(exact: false)"
                 if not simple else
                 "D16/D26 ≠ 0 이라 **3MN 결합 풀이**로 푼다 — 굽힘-비틀림 커플링이 회전(φ)의 "
                 "비틀림 곡률로 모드 사이를 묶어 모드별 축약이 성립하지 않는다(§23.4)"
@@ -1598,8 +1623,8 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                                         if simple else
                                         (f"전단·조합하중 좌굴: 경계 {pairs[0] + pairs[1]}"
                                          f"(x=0·x=Lx·y=0·y=Ly 순)를 정확히 만족하는 삼각 기저의 "
-                                         f"다항 Ritz (상계 — 비보수, §24·§25). 횡전단(FSDT)은 이 "
-                                         f"경계에서 지시값만 낸다(exact: false)")],
+                                         f"다항 Ritz (상계 — 비보수, §24·§25). 횡전단(FSDT)은 "
+                                         f"회전까지 같은 경계의 다항 기저로 펴서 푼다(§26)")],
                      include_debug=include_debug, t0=t0)
 
 

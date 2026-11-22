@@ -1432,14 +1432,18 @@ def test_strength_gate_flags_both_signs_when_the_coarse_grid_misses_them():
     assert env["data"] is not None, env["errors"]              # E501 이었다
     blk = env["data"]["governing_mode"]["buckling"]
     assert blk["converged"] is False and blk["convergence_gap"] == 1.0
-    lost = _w130(env, "governing_mode.buckling", "담지 못했다")
-    assert len(lost) == 2
-    assert "multiplier 의" in lost[0]["message"]
-    assert "multiplier_shear_reversed 의" in lost[1]["message"]
+    lost = [w["message"] for w in _w130(env, "governing_mode.buckling", "담지 못했다")]
+    # 주어진 부호 · 뒤집은 부호 · 여유로 쓰는 FSDT 값(§23.6) — 셋 다 거친 격자가 못 담았다
+    assert len(lost) == 3
+    assert any("]가 multiplier 의" in m for m in lost)
+    assert any("]가 multiplier_shear_reversed 의" in m for m in lost)
+    assert any("]가 transverse_shear_fsdt.multiplier 의" in m for m in lost)
     moving = srv.recover_ply_stresses(_ud(30.0), loads={"N": [300.0, 0.0, 30.0]},
                                       panel={"Lx": 2000.0, "Ly": 2000.0})
     marks = [w["message"] for w in _w130(moving, "governing_mode.buckling", "움직인다")]
-    assert len(marks) == 2 and "multiplier_shear_reversed 는" in marks[1]
+    assert len(marks) == 3
+    assert any("multiplier_shear_reversed 는" in m for m in marks)
+    assert any("transverse_shear_fsdt.multiplier 은" in m for m in marks)
 
 
 def test_thermal_restrained_buckling_answers_when_the_reversed_branch_is_lost():
@@ -1676,3 +1680,53 @@ def test_coupled_grid_keeps_the_long_direction_when_the_cap_bites():
                                                    * (ANI[1, 1] / ANI[0, 0]) ** 0.25)))
         assert fine[0] >= min(need, R.term_counts(a, 1.0, R.RITZ_PROBE_BASE, ANI)[0])
         assert coarse[0] <= fine[0] and coarse[1] < fine[1]
+
+
+# ── FSDT 블록의 표지를 경고로 올린다 (§23) ───────────────────────────────────────
+# 지배값은 대개 FSDT 값인데 그 비수렴 · 기저 끝 · 자유도 상한이 값 옆에만 있었다.
+def test_fsdt_non_convergence_is_warned_even_when_the_classical_value_converged(sandwich):
+    """무른 코어 — 고전 값은 수렴했는데 지배값인 FSDT 가 1.9% 움직였다. 말이 없었다."""
+    env = srv.compute_buckling(sandwich, {"Lx": 1600.0, "Ly": 200.0}, loads={"Nxy": 1.0})
+    d = env["data"]
+    fs = d["transverse_shear_fsdt"]
+    assert d["convergence"]["converged"] is True and fs["converged"] is False
+    assert d["governing_multiplier"]["value"] == pytest.approx(fs["multiplier"])
+    assert not [w for w in env["warnings"] if w["field"] == "convergence.gap"]
+    given = _w130(env, "transverse_shear_fsdt", "transverse_shear_fsdt.multiplier 은")
+    assert len(given) == 1 and f"{100 * fs['convergence_gap']:.2f}%" in given[0]["message"]
+    # 뒤집은 부호의 FSDT 값도 제 간격을 싣고 말한다 — 전에는 값만 있었다
+    assert fs["convergence_gap_shear_reversed"] > 1e-3
+    assert len(_w130(env, "transverse_shear_fsdt",
+                     "transverse_shear_fsdt.multiplier_shear_reversed 은")) == 1
+
+
+def test_fsdt_mode_at_the_basis_edge_is_warned(sandwich):
+    """무른 코어는 반파가 고전 판보다 짧다 — 항수 규칙은 고전 판의 반파만 본다."""
+    env = srv.compute_buckling(sandwich, {"Lx": 200.0, "Ly": 1600.0}, loads={"Ny": 1.0})
+    assert len(_w130(env, "transverse_shear_fsdt", "기저 끝")) == 1
+    assert not _w130(env, "critical.mode", "기저 끝")             # 고전 값은 끝에 닿지 않았다
+
+
+def test_coupled_fsdt_truncation_is_warned():
+    env = srv.compute_buckling(_PM45, {"Lx": 200.0, "Ly": 4800.0}, loads={"Ny": 1.0})
+    fs = env["data"]["transverse_shear_fsdt"]
+    assert fs["coupled"] is True and fs["truncated"] is True
+    assert 3 * fs["terms"][0] * fs["terms"][1] <= R.RITZ_FSDT_DOF_CAP
+    assert len(_w130(env, "transverse_shear_fsdt", "자유도 상한")) == 1
+
+
+def test_diagonal_fsdt_block_says_it_was_not_truncated(sandwich):
+    fs = srv.compute_buckling(sandwich, {"Lx": 300.0, "Ly": 200.0},
+                              loads={"Nx": 1.0})["data"]["transverse_shear_fsdt"]
+    assert fs["truncated"] is False and "convergence_gap_shear_reversed" not in fs
+
+
+def test_gate_and_thermal_blocks_warn_about_their_fsdt_value():
+    """관문과 열 구속은 FSDT 값을 그대로 여유로 쓴다 — 그 값의 비수렴도 말한다."""
+    panel = {"Lx": 500.0, "Ly": 200.0}
+    gate = srv.recover_ply_stresses(_ud(30.0), loads={"N": [-1.0, 0.0, 0.5]}, panel=panel)
+    assert gate["data"]["governing_mode"]["buckling"]["transverse_shear_fsdt"]["converged"] is False
+    assert len(_w130(gate, "governing_mode.buckling", "transverse_shear_fsdt.multiplier 은")) == 1
+    therm = srv.compute_thermal_response(_ud(30.0), delta_T=50.0, panel=panel)
+    assert len(_w130(therm, "restrained_buckling.buckling",
+                     "transverse_shear_fsdt.multiplier 은")) == 1

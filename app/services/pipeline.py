@@ -1472,9 +1472,11 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
             cp = RITZ.fsdt_coupled_multiplier(D_use, a55_si, a44_si, a, b,
                                               nx * to_si, ny * to_si, nxy * to_si)
             fs = ({"positive": {"multiplier": cp["multiplier"], "mode": list(cp["mode"]),
+                                "multiplier_coarse": cp["multiplier_coarse"],
                                 "convergence_gap": cp["convergence_gap"],
                                 "mode_at_basis_edge": cp["mode_at_basis_edge"]},
-                   "terms": cp["terms"], "dof": cp["dof"], "coupled": True}
+                   "terms": cp["terms"], "terms_coarse": cp["terms_coarse"], "dof": cp["dof"],
+                   "truncated": cp["truncated"], "coupled": True}
                   if cp is not None else None)
         else:
             fs = RITZ.buckling_multiplier(D_use, a, b, nx * to_si, ny * to_si, nxy * to_si,
@@ -1483,18 +1485,19 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
             fsm = fs["positive"]["multiplier"]
             # **전단 부호를 뒤집은 쪽도 FSDT 로 푼다.** 약한 쪽이 지배하는데 그쪽에 보정을
             # 안 걸면 거꾸로다 — 각적층에서 두 부호가 실측 최대 7.7배 갈린다.
-            rev = None
+            rev = rev_res = None
             if nxy != 0.0:
                 if twisted:
                     cpr = RITZ.fsdt_coupled_multiplier(D_use, a55_si, a44_si, a, b,
                                                        nx * to_si, ny * to_si, -nxy * to_si)
-                    rev = cpr["multiplier"] if cpr is not None else None
+                    rev_res = (cpr, cpr) if cpr is not None else None
                 else:
                     fsr = RITZ.buckling_multiplier(D_use, a, b, nx * to_si, ny * to_si,
                                                    -nxy * to_si,
                                                    transverse_shear=(a55_si, a44_si))
-                    rev = (fsr["positive"]["multiplier"]
-                           if fsr is not None and fsr.get("positive") else None)
+                    rev_res = ((fsr["positive"], fsr)
+                               if fsr is not None and fsr.get("positive") else None)
+                rev = None if rev_res is None else rev_res[0]["multiplier"]
             data["transverse_shear_fsdt"] = {
                 "multiplier": fsm, "loads": _scaled(fsm), "mode": fs["positive"]["mode"],
                 # 주어진 부호의 값이다 — 수렴도 그 가지의 것으로 말한다(§22.10)
@@ -1503,7 +1506,10 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                 "convergence_gap": fs["positive"]["convergence_gap"],
                 "exact": True, "coupled": bool(fs.get("coupled")),
                 "terms": fs.get("terms"), "dof": fs.get("dof"),
-                **({"multiplier_shear_reversed": rev} if rev is not None else {}),
+                "truncated": bool(fs.get("truncated")),
+                **({"multiplier_shear_reversed": rev,
+                    "convergence_gap_shear_reversed": rev_res[0]["convergence_gap"]}
+                   if rev is not None else {}),
                 "definition": (("w·φx·φy 세 장을 모두 미지수로 둔 3MN 결합 풀이다 — D16/D26 이 "
                                 "회전의 비틀림 곡률로 **모드 사이**를 묶어 모드별 축약이 "
                                 "성립하지 않기 때문이다(§23.4). 에너지 직접 적분으로 검산했다")
@@ -1512,6 +1518,27 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
                                 "넣고 다시 푼 값이다. 전단이 없을 때 압축 경로의 "
                                 "transverse_shear_fsdt 와 1e-16 으로 일치한다")),
             }
+            # **FSDT 의 표지도 경고로 올린다**(§23). 지배값은 대개 이 값인데 그 수렴 · 기저 끝 ·
+            # 자유도 상한이 값 옆에만 있었다 — 고전 값이 수렴해도 무른 코어의 FSDT 는 반파가
+            # 짧아 기저 끝에 닿는다(샌드위치 200×4800 간격 0.30)
+            for name, branch, owner in (
+                    ("transverse_shear_fsdt.multiplier", fs["positive"], fs),
+                    *((("transverse_shear_fsdt.multiplier_shear_reversed",) + rev_res,)
+                      if rev_res is not None else ())):
+                note = _gap_note(name, branch, owner)
+                if note:
+                    warnings.append(item("W130", field=name.rsplit(".", 1)[0], detail=note))
+                if branch.get("mode_at_basis_edge"):
+                    warnings.append(item("W130", field=name.rsplit(".", 1)[0],
+                                         detail=f"{name} 의 지배 모드가 기저 끝({owner['terms']})을 "
+                                                f"밀고 있다 — 담지 못한 더 짧은 모드가 참 임계일 수 "
+                                                f"있다(비보수). 횡전단이 크면 반파가 고전 판보다 짧다"))
+            if fs.get("coupled") and fs.get("truncated"):
+                warnings.append(item("W130", field="transverse_shear_fsdt",
+                                     detail=f"3MN 결합 풀이의 자유도 상한({RITZ.RITZ_FSDT_DOF_CAP})이 "
+                                            f"조밀 격자를 {fs['terms']} 로 줄였다 — 긴 방향은 지배 "
+                                            f"모드를 담을 만큼 남기고 짧은 방향을 줄였다(§22.9). "
+                                            f"값은 상계이고 짧은 방향의 비수렴이 남는다"))
             if fsm < pos["multiplier"] * 0.98:
                 warnings.append(item("W130", field="transverse_shear_fsdt",
                                      detail=f"횡전단 유연성을 넣으면 좌굴 배수가 "
@@ -2925,7 +2952,10 @@ def _ritz_shear_block(si, d_use, nx_c, ny_c, nxy_c, lx, ly, warnings, field):
         if twisted:
             cp = RITZ.fsdt_coupled_multiplier(d_use, a55_si, a44_si, lx, ly, nx, ny, nxy)
             fs = ({"positive": {"multiplier": cp["multiplier"], "mode": list(cp["mode"]),
-                                "convergence_gap": cp["convergence_gap"]},
+                                "multiplier_coarse": cp["multiplier_coarse"],
+                                "convergence_gap": cp["convergence_gap"],
+                                "mode_at_basis_edge": cp["mode_at_basis_edge"]},
+                   "terms": cp["terms"], "terms_coarse": cp["terms_coarse"],
                    "coupled": True} if cp is not None else None)
         else:
             fs = RITZ.buckling_multiplier(d_use, lx, ly, nx, ny, nxy,
@@ -2944,6 +2974,15 @@ def _ritz_shear_block(si, d_use, nx_c, ny_c, nxy_c, lx, ly, warnings, field):
                                ("모드별 정확 FSDT 강성을 Ritz 대각에 넣고 다시 푼 값이다. 전단이 "
                                 "없을 때 buckling_ncr_fsdt(전 모드 최소)와 1e-16 으로 일치한다")),
             }
+            # 여유로 쓰는 값은 이 FSDT 값이다 — 그 수렴과 기저 끝도 말한다(§23)
+            note = _gap_note("transverse_shear_fsdt.multiplier", fs["positive"], fs)
+            if note:
+                warnings.append(item("W130", field=f"{field}.buckling", detail=note))
+            if fs["positive"].get("mode_at_basis_edge"):
+                warnings.append(item("W130", field=f"{field}.buckling",
+                                     detail=f"transverse_shear_fsdt 의 지배 모드가 기저 끝"
+                                            f"({fs['terms']})을 밀고 있다 — 담지 못한 더 짧은 "
+                                            f"모드가 참 임계일 수 있다(비보수)"))
         else:
             lam_eff = lam_cpt * flex["buckling_factor"]
             blk["transverse_shear_fsdt"] = {
@@ -3019,6 +3058,20 @@ def _unheld_shear_buckling(si, d_use, nx, ny, nxy, lx, ly, warnings, r_strength)
                    + ("" if r_strength is None else
                       f". 강도 여유 {r_strength:.3g} 배와 견주어 어느 쪽이 지배하는지 가를 수 없다"))
     warnings.append(item("W130", field="governing_mode", detail=detail))
+
+
+def _gap_note(name: str, branch: dict, res: dict) -> str | None:
+    """한 값의 수렴 경고 문구 — 못 쟀으면 그렇다고, 움직이면 얼마나인지(§22.10). 수렴했으면 None.
+
+    `branch` 는 `multiplier_coarse`·`convergence_gap` 을, `res` 는 `terms`·`terms_coarse` 를 싣는다.
+    """
+    from app.solver import plate_ritz as RITZ
+    if branch["multiplier_coarse"] is None:
+        return _lost_note(name, res, gap_field=False)
+    if branch["convergence_gap"] > RITZ.RITZ_CONVERGENCE_WARN:
+        return (f"{name} 은 항수를 늘릴 때 아직 {100 * branch['convergence_gap']:.2f}% 움직인다 — "
+                f"수렴하지 않았다(Ritz 는 상계라 참값은 더 아래다)")
+    return None
 
 
 def _shear_stability_gate(si, nx, ny, nxy, lx, ly, warnings, r_strength):

@@ -1226,6 +1226,11 @@ def run_design_rules(payload, contiguity_limit: int = 4, include_debug: bool = F
 RITZ_LOAD_KEYS = ("Nx", "Ny", "Nxy")
 # 전단 부호에 따라 임계값이 이 비율 넘게 갈리면 알린다 — D16/D26 이 있으면 실측 최대 7.7배다
 RITZ_SIGN_SPREAD_WARN = 1.05
+# D16·D26 을 0 으로 보는 문턱(max|D16,D26|/√(D11·D22)) — 90° 층은 cos·sin 반올림으로 D16 을
+# 6e-14 쯤 남긴다(그 비가 3e-16). `!= 0.0` 으로 가르면 직교적층이 3MN 결합 FSDT 로 가서 7~10배
+# 느리고, 긴 판에서는 그 풀이의 자유도 상한에 걸려 값이 틀린다 — 90° 한 방향 판 7200×200 의
+# FSDT 배수가 12% 높았다(§23.4). 굽힘-비틀림이 의미를 갖는 크기(0.05 에서 경고)와는 멀다
+RITZ_TWIST_REL_FLOOR = 1.0e-12
 
 
 def _wrinkle_note(p_c: float, q_t: float) -> str:
@@ -1300,7 +1305,7 @@ def _ritz_buckling_response(si, payload, panel, loads, D_use, appl, a, b,
     simple, clamped = pairs == ("SS", "SS"), pairs == ("CC", "CC")
     # 두 방향 모두 한쪽 변만 고정이면 D16/D26 없이도 전단 방향에 따라 값이 갈린다
     skew = all(p in ("CS", "SC") for p in pairs)
-    twisted = float(D_use[0, 2]) != 0.0 or float(D_use[1, 2]) != 0.0
+    twisted = NAV.bend_twist_significance(D_use) > RITZ_TWIST_REL_FLOOR
 
     def _solve(sx, sy, sxy):
         """경계에 맞는 기저로 푼다 — 고정단은 cos 차(§24), 혼합 경계는 반홀수 조화다(§25)."""
@@ -2913,7 +2918,8 @@ def _ritz_shear_block(si, d_use, nx_c, ny_c, nxy_c, lx, ly, warnings, field):
         # A55/A44 는 표시 단위로 오므로 SI 로 되돌려 커널에 넘긴다.
         inv_a = 1.0 / units.FROM_SI[si.unit_system]["A"]
         a55_si, a44_si = flex["A55"] * inv_a, flex["A44"] * inv_a
-        twisted = float(d_use[0, 2]) != 0.0 or float(d_use[1, 2]) != 0.0
+        from app.solver import plate_navier as NAV
+        twisted = NAV.bend_twist_significance(d_use) > RITZ_TWIST_REL_FLOOR
         if twisted:
             cp = RITZ.fsdt_coupled_multiplier(d_use, a55_si, a44_si, lx, ly, nx, ny, nxy)
             fs = ({"positive": {"multiplier": cp["multiplier"], "mode": list(cp["mode"]),

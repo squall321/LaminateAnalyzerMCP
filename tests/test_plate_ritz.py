@@ -1551,3 +1551,49 @@ def test_full_reversal_is_a_sign_candidate_only_for_pure_shear(iso_case, monkeyp
     assert d["reversed_load_set"] is not None and "shear_sign_reversed" not in d
     assert not [w for w in env["warnings"] if "방향에 따라" in w["message"]]
     assert d["governing_multiplier"]["value"] <= d["critical"]["multiplier"]
+
+
+# ── 반올림 크기의 D16 은 결합 FSDT 를 고르지 않는다 (§23.4) ──────────────────────
+_CROSS = {"unit_system": "SI_mm", "laminae": [
+    {"thickness": 0.5, "angle_deg": a, "material": _UD} for a in (0.0, 90.0, 90.0, 0.0)]}
+
+
+def test_ninety_degree_plies_leave_roundoff_coupling():
+    """90° 층은 cos·sin 반올림으로 D16·D26 이 **정확히 0 이 아니다** — 문턱이 필요한 까닭 그 자체다."""
+    for lam in (_ud(90.0), _CROSS):
+        d = np.array(srv.compute_abd_matrix(lam)["data"]["abd"]["D"])
+        assert d[1, 2] != 0.0
+        assert NAV.bend_twist_significance(d) < 1e-15 < PIPE.RITZ_TWIST_REL_FLOOR
+
+
+@pytest.mark.parametrize("lam", [_ud(90.0), _CROSS], ids=["ud90", "0/90/90/0"])
+def test_roundoff_coupling_takes_the_exact_diagonal_fsdt_path(lam):
+    d = srv.compute_buckling(lam, {"Lx": 200.0, "Ly": 500.0}, loads={"Nx": 1.0, "Nxy": 0.5})["data"]
+    assert d["transverse_shear_fsdt"]["coupled"] is False
+    assert "정확히" in d["transverse_shear"]["note"] and "3MN" not in d["transverse_shear"]["note"]
+    gate = srv.recover_ply_stresses(lam, loads={"N": [-1.0, 0.0, 0.5]},
+                                    panel={"Lx": 200.0, "Ly": 500.0})["data"]["governing_mode"]
+    assert gate["buckling"]["transverse_shear_fsdt"]["coupled"] is False
+
+
+def test_a_real_small_coupling_still_takes_the_coupled_path():
+    """문턱은 반올림만 걸러야 한다 — 0.1° 어긋난 층은 그 비가 9.1e-3 으로 진짜 커플링이다."""
+    d = srv.compute_buckling(_ud(89.9), {"Lx": 200.0, "Ly": 500.0}, loads={"Nxy": 1.0})["data"]
+    assert d["transverse_shear_fsdt"]["coupled"] is True
+
+
+@pytest.mark.parametrize("loads", [{"Nx": 1.0}, {"Nxy": 1.0}])
+def test_long_ninety_degree_plate_matches_its_mirror(loads):
+    """90° 판 7200×200 은 0° 판 200×7200 의 거울상이다 — 같은 답이어야 한다.
+
+    반올림 D16 이 결합 경로를 고르던 때에는 그 풀이의 자유도 상한(2400)에 걸려 FSDT 배수가
+    12%(압축)·6%(전단) 높았고, 고전 값보다도 커서 지배값이 고전 값으로 올라갔다(비보수).
+    """
+    a = srv.compute_buckling(_ud(90.0), {"Lx": 7200.0, "Ly": 200.0}, loads=loads)["data"]
+    mirror = {"Ny": loads.get("Nx", 0.0), "Nxy": loads.get("Nxy", 0.0)}
+    b = srv.compute_buckling(_ud(0.0), {"Lx": 200.0, "Ly": 7200.0}, loads=mirror)["data"]
+    fa, fb = a["transverse_shear_fsdt"], b["transverse_shear_fsdt"]
+    assert fa["multiplier"] == pytest.approx(fb["multiplier"], rel=1e-12)
+    assert fa["converged"] is True and fa["multiplier"] <= a["critical"]["multiplier"]
+    assert a["governing_multiplier"]["value"] == pytest.approx(
+        b["governing_multiplier"]["value"], rel=1e-12)

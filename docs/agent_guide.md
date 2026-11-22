@@ -568,8 +568,10 @@ SSSS 에서 정확히 담고(§27) 다른 경계에서는 지시값이다. 자�
 **읽는 순서**
 1. `governing_multiplier.value` — 판정에 쓸 값이다(전단 두 방향 + FSDT 중 가장 작은 것)
 2. `transverse_shear_fsdt.exact` — 정상은 `true` 다. `coupled: true` 면 D16/D26 이 있어
-   w·φx·φy 세 장을 함께 푼 3MN 결합 풀이다(§23.4). `exact: false` 는 결합 풀이가 고유값을
-   못 찾은 드문 자리로, 강성비를 걸어 보수 쪽으로만 쓴 지시값이다
+   w·φx·φy 세 장을 함께 푼 3MN 결합 풀이다(§23.4). 90° 층이 남기는 반올림 크기의 D16
+   (√(D11·D22) 의 1e-16 배)은 없는 것으로 본다 — 직교적층은 `coupled: false` 다.
+   `exact: false` 는 결합 풀이가 고유값을 못 찾은 드문 자리로, 강성비를 걸어 보수 쪽으로만 쓴
+   지시값이다
 2b. `transverse_shear_fsdt.multiplier_shear_reversed` — 전단 부호를 뒤집은 쪽의 FSDT 값이다.
    각적층은 **약한 부호가 지배**하므로 이 값이 더 작을 수 있다(실측 ±45 판에서 5.1배)
 3. `transverse_shear_fsdt.mode` — CPT 모드보다 **고차로 옮겨가면** 코어 전단 크림핑이다

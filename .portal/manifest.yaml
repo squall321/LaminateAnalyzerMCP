@@ -26,7 +26,8 @@ description: |
     객체를 스키마로 알린다(검증은 서버가 그대로 — E 코드 안내문 유지), outputSchema 43/43,
     laminate://guide 에 대표 업무 다섯. 계약 일을 하며 찾은 조용한 오답과 거짓 설명을 바로잡았다 —
     밀도 단위 착오(W110) · 형상 연계 ready 의 검증 · delta_T 와 온 틀린 하중 · 계면 번호 체인 ·
-    판정 못 한 기준의 합격 처리 등(context-notes 결정 13 · 14).
+    판정 못 한 기준의 합격 처리 등(context-notes 결정 13 · 14). MCP SDK 2.x(mcp>=2.3)로 옛 세대
+    (initialize)와 2026-07-28 세대를 한 자리에서 받는다(결정 15).
   - Tool 43종: analyze_laminate(원샷 진입점), validate_laminate_input, compute_abd_matrix,
     compute_neutral_axis, evaluate_laminate, get_reference_cases(폐형해 자가검증), get_server_info,
     solve_load_response(하중응답·유효상수), run_sensitivity_analysis, batch_evaluate_laminates,

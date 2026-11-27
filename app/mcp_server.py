@@ -1,12 +1,11 @@
-# LaminateAnalyzer MCP 서버 — FastMCP tool 등록과 guide 리소스 (계획서 §6.2, §6.6)
+# LaminateAnalyzer MCP 서버 — MCPServer(SDK 2.x) 도구 등록과 guide 리소스 (계획서 §6.2, §6.6)
 from __future__ import annotations
 
 import inspect
 from itertools import product
 from typing import Annotated, Any, get_args
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 from mcp.types import ToolAnnotations
 
@@ -27,19 +26,9 @@ _INSTRUCTIONS = """적층 복합재의 강성 · 중립면 · 강도 · 좌굴 �
 - unit_system 필수: "SI"(Pa·m·kg/m³) 또는 "SI_mm"(MPa·mm·t/mm³).
 - ABD를 직접 암산하지 말고 반드시 이 서버로 계산할 것. 응답의 assumptions와 warnings를 사용자에게 전달할 것."""
 
-# HTTP 모드는 loopback에만 바인드되고 신뢰 경계는 앞단 프록시(HEAXHub Caddy)다.
-# 프록시 체인이 Host를 포털 도메인으로 전달하므로 Host 검증(DNS rebinding 보호)은
-# 여기서 끄고, 외부 노출 차단은 127.0.0.1 바인드로 보장한다 (계획서 §16.6 검증 항목).
-# **stateless HTTP**(2026-11-27 사용자 결정 — 포털 mcp-modernize 1단계): 요청마다 따로 서고
-# 세션을 들고 있지 않는다. 그래서 서버 → 클라이언트 채널(elicitation · sampling ·
-# list_changed 알림 · roots)은 쓸 수 없는데, 이 서버는 하나도 쓰지 않는다 — 계산은 인자만으로
-# 끝난다. 시험이 원천에서 그 호출이 생기지 않는 것을 지킨다.
-mcp = FastMCP(
-    config.SERVER_NAME,
-    instructions=_INSTRUCTIONS,
-    transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
-    stateless_http=True,
-)
+# SDK 2.x(포털 mcp-modernize 2단계 P2) — 옛 세대(initialize)와 2026-07-28 세대를 한 자리에서 받는다.
+# 전송 설정(stateless · Host 검증)은 HTTP 앱을 만들 때 건다(app/main.py).
+mcp = MCPServer(config.SERVER_NAME, instructions=_INSTRUCTIONS)
 
 
 # ── MCP 도구 표지 (2026-11-11) ────────────────────────────────────────────────

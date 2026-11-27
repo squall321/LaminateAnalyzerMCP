@@ -41,7 +41,7 @@ ALL_TOOLS = tuple(sorted(CONTRACT))
 def _schemas() -> dict[str, dict]:
     """FastMCP 목록에서 본 inputSchema — 등록 경로를 그대로 지난 것이라야 의미가 있다."""
     async def main():
-        return {t.name: t.inputSchema for t in await mcp.list_tools()}
+        return {t.name: t.input_schema for t in await mcp.list_tools()}
     return anyio.run(main)
 
 

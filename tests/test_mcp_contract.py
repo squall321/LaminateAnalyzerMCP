@@ -34,8 +34,7 @@ def _branches(schema):
 def _call(name, arguments):
     """MCP 경로로 부른다 — SDK 의 인자 검증을 지난 뒤의 결과를 본다."""
     result = anyio.run(srv.mcp.call_tool, name, arguments)
-    content = result[0] if isinstance(result, tuple) else result
-    return json.loads(content[0].text)
+    return json.loads(result.content[0].text)
 
 
 
@@ -465,8 +464,8 @@ def test_every_tool_publishes_an_output_schema_with_real_fields():
 
 
 def _structured(name, arguments):
-    content, structured = anyio.run(srv.mcp.call_tool, name, arguments)
-    return json.loads(content[0].text), structured
+    result = anyio.run(srv.mcp.call_tool, name, arguments)
+    return json.loads(result.content[0].text), result.structured_content
 
 
 @pytest.mark.parametrize("name,arguments", [

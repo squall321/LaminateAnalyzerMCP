@@ -101,10 +101,7 @@ def test_rest_surface_carries_the_same_annotations():
     for name, ann in mcp_ann.items():
         got = rest[name]
         assert got is not None, name
-        assert got["readOnlyHint"] is ann.readOnlyHint, name
-        assert got["destructiveHint"] is ann.destructiveHint, name
-        assert got["idempotentHint"] is ann.idempotentHint, name
-        assert got["openWorldHint"] is ann.openWorldHint, name
+        assert got == ann.model_dump(exclude_none=True, by_alias=True), name   # 선의 꼴 그대로
     # 한 도구 상세에도 실린다
     one = TestClient(app).get("/api/v1/tools/analyze_laminate").json()
     assert one["annotations"]["readOnlyHint"] is True
@@ -152,12 +149,12 @@ def test_every_tool_declares_the_four_hints(live_tools):
     tools = asyncio.run(main())
     assert {t.name for t in tools} == live_tools
     for t in tools:
-        ann = t.annotations
-        assert ann is not None, t.name
-        assert ann.readOnlyHint is True, t.name
-        assert ann.destructiveHint is False, t.name
-        assert ann.idempotentHint is True, t.name
-        assert ann.openWorldHint is False, t.name
+        assert t.annotations is not None, t.name
+        wire = t.annotations.model_dump(by_alias=True)     # tools/list 에 나가는 camelCase 꼴
+        assert wire["readOnlyHint"] is True, t.name
+        assert wire["destructiveHint"] is False, t.name
+        assert wire["idempotentHint"] is True, t.name
+        assert wire["openWorldHint"] is False, t.name
 
 
 def test_source_has_no_write_primitives():

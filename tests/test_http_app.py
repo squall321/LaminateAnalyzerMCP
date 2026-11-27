@@ -64,8 +64,9 @@ def test_server_is_stateless_and_never_calls_the_client():
     안 먹히는 기능이 된다. 계산은 인자만으로 끝나야 한다."""
     import pathlib
     import re
+    import app.main  # noqa: F401 — HTTP 앱을 만들 때 stateless 를 건다
     from app.mcp_server import mcp
-    assert mcp.settings.stateless_http is True
+    assert mcp.session_manager.stateless is True
     pat = re.compile(r"\.elicit\(|create_message|list_roots|list_changed|report_progress"
                      r"|send_log_message|\bctx\.|request_context")
     hits = [f"{p}:{i}" for p in pathlib.Path("app").rglob("*.py")

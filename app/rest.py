@@ -1,5 +1,5 @@
 # REST 표면 — MCP 도구 레지스트리를 그대로 HTTP로 재노출 (MCP 클라이언트 없는 소비자용)
-"""도구를 두 번 정의하지 않는다. FastMCP의 ToolManager를 단일 진실 공급원으로 삼아
+"""도구를 두 번 정의하지 않는다. MCPServer 의 도구 관리자를 단일 진실 공급원으로 삼아
 목록·스키마·실행을 REST로 얇게 중계하므로, 새 도구를 MCP에 추가하면 REST에 자동 반영된다.
 
 - GET  /api/v1/tools            도구 목록 + 입력 JSON Schema (자기설명 — 에이전트/사람 공용)
@@ -35,7 +35,8 @@ def _tool_summary(t) -> dict:
     return {"name": t.name,
             "description": (t.description or "").strip(),
             "input_schema": t.parameters,
-            "annotations": (ann.model_dump(exclude_none=True) if ann is not None else None)}
+            # 선(線)의 꼴(camelCase)로 낸다 — 2.x 의 파이썬 칸은 snake_case 다(포털 계약 C6)
+            "annotations": (ann.model_dump(exclude_none=True, by_alias=True) if ann is not None else None)}
 
 
 @router.get("/tools", summary="도구 목록과 입력 스키마")
@@ -70,10 +71,11 @@ async def run_tool(name: str, arguments: dict[str, Any] | None = None) -> Any:
         raise HTTPException(status_code=404,
                             detail=f"도구 '{name}'가 없습니다. 목록은 GET /api/v1/tools")
     try:
-        return await mcp._tool_manager.call_tool(name, arguments or {})
+        result = await mcp.call_tool(name, arguments or {})
     except Exception as e:  # noqa: BLE001 — 인자 스키마 위반 등
         raise HTTPException(status_code=422,
                             detail=f"인자가 도구 스키마와 맞지 않습니다: {type(e).__name__}: {e}") from e
+    return result.structured_content     # 도구가 낸 봉투 그대로(MCP 의 구조 결과와 같은 것)
 
 
 @router.get("/guide", response_class=PlainTextResponse, summary="사용 가이드")

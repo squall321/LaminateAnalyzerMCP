@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 
 import anyio
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp import Client
 
 from app.mcp_server import mcp
 
@@ -21,7 +21,7 @@ EXPECTED_TOOLS = {"analyze_laminate", "validate_laminate_input", "compute_abd_ma
 
 def test_tools_and_resources_exposed():
     async def main():
-        async with create_connected_server_and_client_session(mcp._mcp_server) as client:
+        async with Client(mcp) as client:
             tools = await client.list_tools()
             names = {t.name for t in tools.tools}
             assert EXPECTED_TOOLS <= names
@@ -40,7 +40,7 @@ def test_tools_and_resources_exposed():
 
 def test_call_tool_roundtrip():
     async def main():
-        async with create_connected_server_and_client_session(mcp._mcp_server) as client:
+        async with Client(mcp) as client:
             ref = await client.call_tool("get_reference_cases", {"case_id": "cross_ply_symmetric"})
             case = json.loads(ref.content[0].text)
             result = await client.call_tool("analyze_laminate", {"laminate": case["input"]["laminate"]})
@@ -54,7 +54,7 @@ def test_call_tool_roundtrip():
 
 def test_call_tool_error_envelope_over_protocol():
     async def main():
-        async with create_connected_server_and_client_session(mcp._mcp_server) as client:
+        async with Client(mcp) as client:
             result = await client.call_tool("analyze_laminate", {"laminate": {"laminae": []}})
             env = json.loads(result.content[0].text)
             assert env["status"] == "error"

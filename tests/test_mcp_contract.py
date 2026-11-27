@@ -205,7 +205,9 @@ def test_shallow_schema_keeps_the_tool_list_small():
     assert max(sizes) < 1600
     total = sum(len(json.dumps(t.parameters, ensure_ascii=False)) + len(t.description or "")
                 for t in TOOLS.values())
-    assert total < 130_000
+    # 폭증(전체 모델이면 약 394 K)을 잡는 상한이다. 중첩 칸 설명(카드 nested_described 1.0)과
+    # 체인을 정확히 적은 설명이 130 K 를 넘겼다 — 그 몫만큼 올렸다
+    assert total < 140_000
 
 
 def test_full_laminate_schema_is_one_call_away():

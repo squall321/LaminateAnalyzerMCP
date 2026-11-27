@@ -475,11 +475,13 @@ _A_BR_SCG = ('느린 균열성장(응력부식) 객체 {"A", "n", "duration_s"?}
              '문헌 대표값으로 수명을 약속하지 말 것.')
 # ── §20.3 복합재·계면 균열 ────────────────────────────────────────────────────
 _A_IC_INTERFACE = ("계면의 0 기반 색인 — k 번 계면은 laminae[k] 와 laminae[k+1] 사이다. "
-                   "ply 가 n 장이면 0..n−2 다. assess_free_edge_delamination 의 "
-                   "governing_interface.interface 를 그대로 넣을 수 있다.")
+                   "ply 가 n 장이면 0..n−2 다. assess_free_edge_delamination 의 계면이면 그 "
+                   "plies[0] 을 넣는다(그쪽 interface 는 z 경계 번호라 하나 크다).")
 _A_IC_ERR = (f'에너지방출률 객체 {{{", ".join(_alts([k]) for k in PIPE.ERR_KEYS)}}} — '
-             f'SI 면 J/m², SI_mm 면 N/mm 다. assess_free_edge_delamination 이나 외부 해석의 '
-             f'G 를 그대로 넘긴다. 주면 혼합모드 분배와 기준 판정을 낸다.')
+             f'SI 면 J/m², SI_mm 면 N/mm 다. 주면 혼합모드 분배와 기준 판정을 낸다. '
+             f'assess_free_edge_delamination 의 G 는 모드를 가르지 않은 총 G 다 — 그 계면의 '
+             f'mode_mix.basis 가 mirror_symmetry 면 순수 Mode I 이라 {{"G_I": G, "G_II": 0}}, '
+             f'아니면 분할을 모르므로 외부 해석의 G_I · G_II 를 넣는다.')
 _A_IC_TOUGH = (f'층간 인성 객체 {{{", ".join(_alts([k]) for k in PIPE.TOUGH_KEYS)}}} — '
                f'G_Ic·G_IIc 는 에너지/면적, eta 는 Benzeggagh–Kenane 지수(기본 1)다. '
                f'주면 멱법칙과 BK 두 기준을 함께 내고 서로 다른 답을 주면 경고한다.')
@@ -1084,8 +1086,8 @@ def assess_free_edge_delamination(
 
     응답 data 는 interfaces[](계면별 G · delta_E · dominant_driver: peel | transverse_shear |
     in_plane_shear | none · mode_mix · 개시변형률 · 여유율), governing_interface, applied_strain_x,
-    laminate_modulus_Ex 를 담는다. 구동력은 크기 규모 지표이지 응력장이 아니다 — 실제는 특이점이 있는 3D 문제다. 계면 균열의 혼합모드 판정은
-    assess_interface_crack 에 G 를 넘긴다.
+    laminate_modulus_Ex 를 담는다. 구동력은 크기 규모 지표이지 응력장이 아니다 — 실제는 특이점이 있는 3D 문제다. 계면 균열로 이어 볼 때는
+    assess_interface_crack 의 interface 에 그 계면의 plies[0] 을 넣는다.
     """
     return _guarded(PIPE.run_free_edge_delamination, laminate, loads=loads, fracture=fracture)
 
@@ -1459,8 +1461,8 @@ def assess_interface_crack(
     assess_crack_tip_field 가 등방 전용이라 막아 둔 자리다. ① 직교이방 선단(Sih–Paris–Irwin): 같은 K 에서 G 가 등방과 얼마나 다른지
     ratio_to_isotropic 으로 준다 — 1 에서 멀면 등방 K 식을 쓰면 안 된다. ② 진동 특이성: Dundurs β ≠ 0 이면 모드비가 재료 상수가 아니라
     기준길이에 따라 바뀐다. ③ 혼합모드 판정: energy_release{G_I, G_II} 와 toughness 를 주면 멱법칙과 Benzeggagh–Kenane 을 함께
-    내고 두 기준이 다른 답을 주면 경고한다. ④ R-곡선(섬유 브리징): 두 극한은 정확하지만 중간은 시험 피팅이라 confidence 로 갈라 낸다. G 는
-    assess_free_edge_delamination 에서 받아 넘기면 된다.
+    내고 두 기준이 다른 답을 주면 경고한다. ④ R-곡선(섬유 브리징): 두 극한은 정확하지만 중간은 시험 피팅이라 confidence 로 갈라 낸다. 자유단 박리에서 이어
+    오면 interface 는 그 계면의 plies[0] 이고, G 는 거울상 계면(순수 Mode I)일 때만 {G_I: G, G_II: 0} 으로 넘긴다.
 
     응답 data 는 interface{index, between, plies}, orthotropic_tip{lower, upper}(ply 별 G_over_K2 ·
     ratio_to_isotropic), dundurs{alpha, beta, oscillation_index, …} 를, 주는 것에 따라 mixed_mode(G_I ·

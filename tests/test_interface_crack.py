@@ -294,3 +294,28 @@ def test_chain_from_free_edge_delamination():
         toughness={"G_Ic": 0.2, "G_IIc": 0.8})
     assert env["errors"] == []
     assert env["data"]["mixed_mode"]["mode_II_fraction"] == pytest.approx(0.7, rel=1e-9)
+
+
+# ── 자유단 박리 → 계면 균열 체인 ──────────────────────────────────────────────
+
+_T300 = {"type": "orthotropic_2d", "E1": 181000.0, "E2": 10300.0, "G12": 7170.0, "nu12": 0.28}
+
+
+def _qi8():
+    return {"unit_system": "SI_mm", "laminae": [
+        {"thickness": 0.125, "angle_deg": a, "material": dict(_T300)}
+        for a in (0, 45, -45, 90, 90, -45, 45, 0)]}
+
+
+def test_free_edge_names_the_interface_the_way_this_tool_reads_it():
+    """자유단 박리의 interface 는 z 경계 번호(laminae[k−1]/[k])고 이 도구는 laminae[k]/[k+1] 이다.
+    설명은 "그대로 넣는다" 고 했지만 한 칸 다른 계면을 봤다 — plies[0] 이 넘길 값이다."""
+    lam = _qi8()
+    gi = srv.assess_free_edge_delamination(lam, loads={"N": [100.0, 0.0, 0.0]})["data"]["governing_interface"]
+    assert gi["plies"] == [gi["interface"] - 1, gi["interface"]]
+    ic = srv.assess_interface_crack(lam, interface=gi["plies"][0])["data"]["interface"]
+    assert ic["between"] == gi["between"] and ic["plies"] == gi["plies"]
+    d = srv.mcp._tool_manager.get_tool("assess_interface_crack").parameters["properties"]
+    assert "plies[0]" in d["interface"]["description"]
+    assert "governing_interface.interface 를 그대로" not in d["interface"]["description"]
+    assert "mirror_symmetry" in d["energy_release"]["description"]      # 총 G 를 가르는 법

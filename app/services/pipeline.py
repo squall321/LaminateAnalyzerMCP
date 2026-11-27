@@ -3380,8 +3380,9 @@ def run_free_edge_delamination(payload, loads=None, fracture=None,
         g = FE.obrien_err(eps_x, h, e_lam, e_star)
         drive = FE.interface_driving(sig, th, z, k)
         row = {
-            "interface": k,
+            "interface": k,                 # z 경계 번호 — laminae[k−1] 과 laminae[k] 사이
             "between": [si.plies[k - 1].angle_deg, si.plies[k].angle_deg],
+            "plies": [k - 1, k],            # assess_interface_crack 의 interface 는 plies[0] 이다
             "delta_E": d_e * f["modulus"],
             "model_valid": g is not None,
             "G": None if g is None else g * f["energy_area"],
@@ -3438,6 +3439,7 @@ def run_free_edge_delamination(payload, loads=None, fracture=None,
         "governing_interface": (None if governing is None else {
             "interface": governing["interface"],
             "between": governing["between"],
+            "plies": governing["plies"],
             "G": governing["G"],
             "dominant_driver": governing["dominant_driver"],
             # G_Ic/G_IIc 경로에서도 개시 변형률·여유가 있다 — 전에는 g_c 일 때만 실어

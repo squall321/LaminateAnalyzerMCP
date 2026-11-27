@@ -142,3 +142,106 @@ def test_hurst_above_one_is_skipped_not_computed():
     over = srv.assess_crack_growth_rate(roughness={"hurst": 1.5}, **_CGR)["data"]
     at_one = srv.assess_crack_growth_rate(roughness={"hurst": 1.0}, **_CGR)["data"]
     assert "roughness" not in over and "roughness" in at_one
+
+
+# ── 중첩 칸의 알린 경계 = 서버가 거르는 것 ────────────────────────────────────
+from tests import test_crack_growth as _CGM, test_gate_hardening as _GH       # noqa: E402
+from tests import test_joint_notch_relax as _JN, test_prescribed as _PR, test_sandwich as _SW  # noqa: E402
+
+_FE = srv.get_reference_cases("free_edge_cross_ply")["input"]
+_CPL = _lam([(T300, 0), (T300, 90), (T300, 90), (T300, 0)])
+_WET = _GH._lam([0, 90, 90, 0], mat=_GH._WET)
+_BASES = [   # (도구, 인자, 깨끗한 기본 객체, 그 밖의 인자)
+    ("assess_crack_shielding", "fracture", {"applied_strain": 0.001, "gamma_target": 0.01, "gamma_interface": 0.005,
+                                            "gamma_next_layer": 0.02}, dict(laminate=_PR.stack(), target_ply=2)),
+    ("assess_free_edge_delamination", "fracture", {"G_Ic": 0.2, "G_IIc": 0.6, "eta": 2.0},
+     dict(laminate=_FE["laminate"], loads=_FE["loads"])),
+    ("assess_free_edge_delamination", "fracture", {"G_c": 0.2}, dict(laminate=_FE["laminate"], loads=_FE["loads"])),
+    ("compute_moisture_uptake", "diffusion", {"D": 1e-6, "M_inf": 1.0}, dict(laminate=_WET, time_s=3600.0)),
+    ("compute_moisture_uptake", "diffusion", {"D0": 1e-3, "Ed": 40000.0, "temperature_K": 350.0, "M_inf": 1.0},
+     dict(laminate=_WET, time_s=3600.0)),
+    ("assess_sandwich_local_failure", "core", {"Ez": 138.0, "Gc": 44.0, "cell_size": 5.0, "shear_strength": 1.5},
+     dict(laminate=_SW.sw(), applied={"N": [-300.0, 0.0, 0.0]}, shear={"Vx": 10.0})),
+    ("assess_bonded_lap_joint", "adhesive", {"G": 1000.0, "thickness": 0.2, "shear_strength": 30.0},
+     dict(laminate=_JN.AL, overlap=25.0, load=1000.0)),
+    ("assess_crack_tip_field", "crack", {"a": 0.01, "geometry": "center_crack_finite_width", "width": 10.0,
+                                         "thickness": 1.0}, _CT),
+    ("assess_crack_tip_field", "crack", {"a": 0.01, "Y": 1.12, "T": 5.0}, _CT),
+    ("assess_crack_tip_field", "evaluate_at", {"r": 0.001, "theta_deg": 30.0}, {**_CT, "crack": {"a": 0.01}}),
+    ("assess_crack_tip_field", "fracture", {"K_Ic": 24.0}, {**_CT, "crack": {"a": 0.01}}),
+    ("assess_crack_tip_field", "hardening", {"n": 5.0, "I_n": 4.0, "alpha": 1.0, "eps_0": 0.002},
+     {**_CT, "crack": {"a": 0.01}}),
+    ("assess_brittle_fracture", "fracture", {"K_Ic": 23.7}, dict(laminate=_G1, ply=0, applied_stress=100.0)),
+    ("assess_brittle_fracture", "flaw", {"a": 0.001, "geometry": "center_crack_finite_width", "width": 10.0},
+     dict(laminate=_G1, ply=0, fracture={"K_Ic": 23.7})),
+    ("assess_brittle_fracture", "flaw", {"a": 0.001, "Y": 1.12}, dict(laminate=_G1, ply=0, fracture={"K_Ic": 23.7})),
+    ("assess_brittle_fracture", "weibull", {"m": 8.0, "sigma_0": 300.0, "volume": 2.0, "volume_0": 1.0}, _BR),
+    ("assess_brittle_fracture", "slow_crack_growth", {"A": 1e-3, "n": 16.0, "duration_s": 3.15e8}, _BR),
+    ("assess_interface_crack", "energy_release", {"G_I": 0.1, "G_II": 0.1}, dict(laminate=_CPL, interface=0)),
+    ("assess_interface_crack", "toughness", {"G_Ic": 0.2, "G_IIc": 0.8, "eta": 1.5},
+     dict(laminate=_CPL, interface=0, energy_release={"G_I": 0.1, "G_II": 0.1})),
+    ("assess_interface_crack", "r_curve", {"delta_G_bridging": 0.1, "bridging_length": 1.0, "delta_a": 0.5},
+     dict(laminate=_CPL, interface=0, toughness={"G_Ic": 0.2, "G_IIc": 0.8})),
+    ("assess_interface_crack", "power_law", {"alpha": 1.0, "beta": 1.0},
+     dict(laminate=_CPL, interface=0, energy_release={"G_I": 0.1, "G_II": 0.1}, toughness={"G_Ic": 0.2, "G_IIc": 0.8})),
+    ("assess_crack_growth_rate", "growth", {"C": 1e-11, "m": 3.0, "delta_K_th": 60.0, "gamma": 0.5},
+     dict(laminate=_CGM.PLATE, ply=0, delta_stress=100.0, stress_ratio=0.1, cycle={"a_initial": 0.5, "a_final": 2.0})),
+    ("assess_crack_growth_rate", "cycle", {"a_initial": 0.5, "a_final": 2.0, "geometry": "center_crack_finite_width",
+                                           "width": 50.0}, dict(laminate=_CGM.PLATE, ply=0, delta_stress=100.0)),
+    ("assess_crack_growth_rate", "cycle", {"a_initial": 0.5, "a_final": 2.0, "Y": 1.12},
+     dict(laminate=_CGM.PLATE, ply=0, delta_stress=100.0)),
+    ("assess_crack_growth_rate", "fracture", {"K_Ic": 800.0},
+     dict(laminate=_CGM.PLATE, ply=0, delta_stress=100.0, cycle={"a_initial": 0.5, "a_final": 2.0})),
+    ("assess_crack_growth_rate", "roughness", {"hurst": 0.8, "sigma_0": 0.001, "length_ratio": 10.0},
+     dict(laminate=_CGM.PLATE, ply=0, delta_stress=100.0)),
+]
+
+
+def _refused(env, base, arg, key):
+    if env["errors"]:
+        return True
+    old = {(w["code"], w.get("field"), w["message"][:60]) for w in base["warnings"]}
+    return any((w["code"], w.get("field"), w["message"][:60]) not in old
+               and ((w.get("field") or "").split(".")[0] == arg or key in w["message"])
+               and w["code"] == "W120" for w in env["warnings"])
+
+
+def _bounded_keys():
+    out = {}
+    for t in srv.mcp._tool_manager.list_tools():
+        for a, s in t.parameters["properties"].items():
+            for br in s.get("anyOf", [s]):
+                for k, sub in (br.get("properties") or {}).items():
+                    b = {x: sub[x] for x in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum") if x in sub}
+                    if b and sub.get("type") == "number":
+                        out[(t.name, a, k)] = b
+    return out
+
+
+def test_every_advertised_nested_bound_is_measured_here():
+    """경계를 새로 알리면 이 표에도 넣어 서버가 그것을 거르는지 재야 한다 — 근거 없는 경계를 막는다."""
+    measured = {(t, a, k) for t, a, obj, _ in _BASES for k in obj}
+    skip = {"panel", "laminate", "laminates", "laminate_2"}      # 다른 시험이 잰다(panel E100 · 얕은 laminate)
+    missing = {key for key in _bounded_keys() if key[1] not in skip and key not in measured}
+    assert missing == set()
+
+
+@pytest.mark.parametrize("tool,arg,obj,rest", _BASES)
+def test_advertised_nested_bounds_are_the_servers_checks(tool, arg, obj, rest):
+    bounds = _bounded_keys()
+    base = getattr(srv, tool)(**{**rest, arg: obj})
+    assert base["errors"] == [], base["errors"]
+    for key in obj:
+        b = bounds.get((tool, arg, key))
+        if not b or not isinstance(obj[key], (int, float)):
+            continue
+        outside = []
+        if "exclusiveMinimum" in b:
+            outside += [b["exclusiveMinimum"], b["exclusiveMinimum"] - 1.0]
+        if "minimum" in b:
+            outside.append(b["minimum"] - 1.0)
+        if "maximum" in b:
+            outside.append(b["maximum"] + 0.5)
+        for v in outside:
+            env = getattr(srv, tool)(**{**rest, arg: {**obj, key: v}})
+            assert _refused(env, base, arg, key), (tool, arg, key, v, env["warnings"])

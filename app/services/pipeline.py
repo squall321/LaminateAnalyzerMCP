@@ -201,6 +201,18 @@ def _loads_to_si(loads, us: str) -> tuple[np.ndarray | None, np.ndarray | None, 
     return out[0], out[1], None
 
 
+def _no_loads(loads) -> bool:
+    """loads 를 안 줬거나 N · M 이 모두 0 인가 — 열 단독 하중을 받는 도구가 형식 오류와 가른다."""
+    if loads is None:
+        return True
+    if not isinstance(loads, dict):
+        return False
+    vals = [loads.get(k, [0.0, 0.0, 0.0]) for k in ("N", "M")]
+    return all(isinstance(v, list) and len(v) == 3
+               and all(isinstance(x, (int, float)) and not isinstance(x, bool) and x == 0 for x in v)
+               for v in vals)
+
+
 def run_load_response(payload, loads=None, scan_principal_direction: bool = True,
                       include_debug: bool = False) -> dict:
     """N/M 하중 응답 + 유효 공학 상수 + V1 지표 (solve_load_response Tool, 계획서 §4.7·§5.2)."""
@@ -992,11 +1004,19 @@ def run_ply_stresses(payload, loads=None, delta_t=None, detail: str = "auto",
                          include_debug=include_debug, t0=t0)
 
     N_si, M_si, load_err = _loads_to_si(loads, si.unit_system)
-    if load_err is not None and delta_t is None:
+    # 열 단독 하중은 받는다(loads 생략 · 0). 형식이 틀린 하중을 0 으로 바꿔 계산하지는 않는다 —
+    # delta_T 가 있으면 오류를 통째로 삼켜 [100, 0] 이 0 하중이 됐었다(인자 감사)
+    if load_err is not None and not (delta_t is not None and _no_loads(loads)):
         return ENV.build(data=None, errors=[load_err], warnings=warnings, payload=payload,
                          unit_system=si.unit_system, include_debug=include_debug, t0=t0)
-    if load_err is not None:                      # 열 단독 하중 허용 (loads 생략/0 가능)
+    if load_err is not None:
         N_si, M_si = np.zeros(3), np.zeros(3)
+    # panel 은 받는 도구 일곱처럼 형식부터 거른다 — 압축일 때 경고만 하고 인장이면 말이 없었다
+    if panel is not None and _panel_to_si(panel, si.unit_system)[0] is None:
+        return ENV.build(data=None, errors=[item("E100", field="panel",
+                                                 detail="panel 은 {\"Lx\": 양수, \"Ly\": 양수} 만 받는다(길이 단위)")],
+                         warnings=warnings, payload=payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
     if delta_t is not None and (not isinstance(delta_t, (int, float)) or isinstance(delta_t, bool)):
         return ENV.build(data=None, errors=[item("E100", field="delta_T",
                                                  detail="delta_T는 숫자 [K]여야 합니다")],
@@ -3199,15 +3219,9 @@ def _stability_gate(si, n_si, panel, warnings, r_strength=None, m_si=None):
                                        f"loads={{\"Nx\",\"Ny\",\"Nxy\"}} 경로로 푼다(§22)"
                                        if has_shear else "")))
         return None
+    # 형식이 틀린 panel 은 호출 쪽(run_ply_stresses)이 E100 으로 먼저 거른다(적대 검증 GATE-01 —
+    # 경고로 넘기면 게이트가 돌았다고 믿게 된다)
     lx, ly = _panel_to_si(panel, si.unit_system)
-    if lx is None:
-        # panel 이 주어졌는데 형식이 틀리면 **조용히 끄지 않는다** — panel 을 준 사용자는
-        # 게이트가 돌았다고 믿게 되므로 panel 미지정보다 위험하다(적대 검증 GATE-01).
-        warnings.append(item("W130", field="panel",
-                             detail="panel 형식이 유효하지 않아(지원 키는 Lx·Ly 뿐) 좌굴 게이트를 "
-                                    "돌리지 못했다 — **강도 판정만으로 안전을 보고하지 말 것**. "
-                                    "compute_buckling 은 같은 panel 에 E100 을 낸다"))
-        return None
     if has_shear:
         # §22 이전에는 여기서 "이 서버는 전단 좌굴을 풀지 못한다" 고 말하고 돌아섰다.
         # 이제 푼다 — 다항 Ritz 의 λ 는 하중 집합의 배수이므로 Tsai-Wu R 과 **같은 척도**다.

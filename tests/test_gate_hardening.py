@@ -20,10 +20,23 @@ def _lam(angles, mat=T300, t=0.125):
 
 # --- GATE-01: panel 형식 오류를 조용히 넘기지 않는다 ---------------------------
 
-def test_bad_panel_keys_do_not_silently_disable_the_gate():
-    r = srv.recover_ply_stresses(_lam([0, 90, 90, 0]), loads={"N": [-60.0, 0.0, 0.0]},
-                                 panel={"Lx": 150.0, "Ly": 150.0, "typo": 1})
-    assert any("panel 형식이 유효하지" in w["message"] for w in r["warnings"])
+@pytest.mark.parametrize("n", [-60.0, 60.0])
+@pytest.mark.parametrize("panel", [{"Lx": 150.0, "Ly": 150.0, "typo": 1},
+                                   {"Lx": -1.0, "Ly": 100.0}, {"Lx": 150.0}])
+def test_bad_panel_is_refused_like_the_other_panel_tools(panel, n):
+    """경고로 넘기면 게이트가 돌았다고 믿게 된다 — 인장이면 아예 말이 없었다. 다른 panel 도구
+    일곱처럼 E100 으로 거절한다(스키마도 닫힌 꼴 · 양수로 알린다)."""
+    r = srv.recover_ply_stresses(_lam([0, 90, 90, 0]), loads={"N": [n, 0.0, 0.0]}, panel=panel)
+    assert r["data"] is None and r["errors"][0]["code"] == "E100" and r["errors"][0]["field"] == "panel"
+
+
+def test_thermal_only_load_is_allowed_but_malformed_loads_are_not():
+    """열 단독(loads 생략 · 0)은 받되, 형식이 틀린 하중을 0 으로 바꿔 계산하지 않는다."""
+    lam = _lam([0, 90, 90, 0], mat=dict(T300, alpha1=-0.3e-6, alpha2=28e-6))
+    for loads in (None, {"N": [0.0, 0.0, 0.0]}):
+        assert srv.recover_ply_stresses(lam, loads=loads, delta_T=-100.0)["errors"] == []
+    bad = srv.recover_ply_stresses(lam, loads={"N": [100.0, 0.0]}, delta_T=-100.0)
+    assert bad["data"] is None and bad["errors"][0]["field"] == "loads.N"
 
 
 def test_valid_panel_still_runs_the_gate():

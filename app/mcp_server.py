@@ -191,9 +191,10 @@ def _keys(keys, docs: dict, *, closed: bool = False, required=(), strings=("geom
     """칸 이름 · 형 · 한 줄 뜻을 아는 객체 — 값은 숫자, 형상 이름(geometry)만 글자(enum)다.
 
     `docs` 는 칸마다의 뜻이다(게이트웨이 카드가 중첩 칸의 설명도 센다). 칸이 늘면 뜻도 함께
-    적어야 하므로 둘이 어긋나면 불러올 때 멈춘다. `closed` 는 서버가 모르는 칸을 **실제로 거를
-    때만** 켠다(재 본 것만 — panel · Ritz 하중 · core · adhesive · 층간 fracture). 거르지 않는
-    객체에 닫혔다고 적으면 거짓이 된다.
+    적어야 하므로 둘이 어긋나면 불러올 때 멈춘다. `closed` 는 서버가 모르는 칸을 **실제로 E100
+    으로 거를 때만** 켠다(재 본 것만 — panel · Ritz 하중 · core · adhesive · 층간 fracture ·
+    crack · flaw · cycle · energy_release · shear · 크랙 차폐 fracture). 거르지 않는 객체에
+    닫혔다고 적으면 거짓이 된다.
     """
     if set(docs) != set(keys):
         raise ValueError(f"칸과 뜻이 어긋난다: {sorted(set(keys) ^ set(docs))}")
@@ -809,7 +810,7 @@ def homogenize_layer(
 def assess_crack_shielding(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     target_ply: Annotated[int, Field(description=_A_TARGET_PLY, json_schema_extra=_PLY_INDEX)],
-    fracture: Annotated[dict | None, Field(description=_A_FRACTURE_CRACK, json_schema_extra=_keys(PIPE.FRACTURE_CRACK_KEYS, _D_FRACTURE_CRACK))] = None,
+    fracture: Annotated[dict | None, Field(description=_A_FRACTURE_CRACK, json_schema_extra=_keys(PIPE.FRACTURE_CRACK_KEYS, _D_FRACTURE_CRACK, closed=True))] = None,
 ) -> ENV.Envelope:
     """얇은 취성 피보호층(target_ply)의 터널 크랙 발생 문턱과 이웃 보호층의 차폐 · 계면 편향 경향을 폐형해로 평가한다.
 
@@ -950,7 +951,7 @@ def run_progressive_failure(
 @_tool
 def compute_interlaminar_stresses(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
-    shear: Annotated[dict, Field(description=_A_SHEAR_REQ, json_schema_extra=_keys(("Vx", "Vy"), _D_SHEAR))],
+    shear: Annotated[dict, Field(description=_A_SHEAR_REQ, json_schema_extra=_keys(("Vx", "Vy"), _D_SHEAR, closed=True))],
     detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL,
                                   json_schema_extra=_enum(PIPE.DETAIL_MODES_AUTO_FULL))] = "auto",
 ) -> ENV.Envelope:
@@ -1239,7 +1240,7 @@ def assess_sandwich_local_failure(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     core: Annotated[dict, Field(description=_A_CORE, json_schema_extra=_keys(PIPE.CORE_KEYS, _D_CORE, closed=True))],
     applied: Annotated[dict | None, Field(description=_A_APPLIED, json_schema_extra=_LOADS_NM)] = None,
-    shear: Annotated[dict | None, Field(description=_A_SHEAR_OPT, json_schema_extra=_keys(("Vx", "Vy"), _D_SHEAR))] = None,
+    shear: Annotated[dict | None, Field(description=_A_SHEAR_OPT, json_schema_extra=_keys(("Vx", "Vy"), _D_SHEAR, closed=True))] = None,
     core_ply: Annotated[int | None, Field(description=_A_CORE_PLY, json_schema_extra=_CORE_INDEX)] = None,
 ) -> ENV.Envelope:
     """샌드위치 패널의 국부 파손 셋 — 면재 주름 · 셀 내 딤플링 · 코어 전단 — 을 대수식으로 판정한다.
@@ -1393,7 +1394,7 @@ def get_reference_cases(
 def assess_crack_tip_field(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     ply: Annotated[int, Field(description=_A_CT_PLY, json_schema_extra=_PLY_INDEX)],
-    crack: Annotated[dict, Field(description=_A_CT_CRACK, json_schema_extra=_keys(PIPE.CRACK_KEYS, _D_CRACK))],
+    crack: Annotated[dict, Field(description=_A_CT_CRACK, json_schema_extra=_keys(PIPE.CRACK_KEYS, _D_CRACK, closed=True))],
     applied_stress: Annotated[float, Field(description=_A_CT_STRESS)],
     applied_shear: Annotated[float | None, Field(description=_A_CT_SHEAR)] = None,
     evaluate_at: Annotated[dict | None, Field(description=_A_CT_EVAL, json_schema_extra=_keys(("r", "theta_deg"), _D_EVAL))] = None,
@@ -1425,7 +1426,7 @@ def assess_brittle_fracture(
     ply: Annotated[int, Field(description=_A_BR_PLY, json_schema_extra=_PLY_INDEX)],
     fracture: Annotated[dict, Field(description=_A_BR_FRACTURE, json_schema_extra=_K_IC)],
     applied_stress: Annotated[float | None, Field(description=_A_BR_STRESS)] = None,
-    flaw: Annotated[dict | None, Field(description=_A_BR_FLAW, json_schema_extra=_keys(PIPE.FLAW_KEYS, _D_FLAW))] = None,
+    flaw: Annotated[dict | None, Field(description=_A_BR_FLAW, json_schema_extra=_keys(PIPE.FLAW_KEYS, _D_FLAW, closed=True))] = None,
     weibull: Annotated[dict | None, Field(description=_A_BR_WEIBULL, json_schema_extra=_keys(PIPE.WEIBULL_KEYS, _D_WEIBULL))] = None,
     slow_crack_growth: Annotated[dict | None, Field(description=_A_BR_SCG, json_schema_extra=_keys(PIPE.SCG_KEYS, _D_SCG))] = None,
 ) -> ENV.Envelope:
@@ -1451,7 +1452,7 @@ def assess_brittle_fracture(
 def assess_interface_crack(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     interface: Annotated[int, Field(description=_A_IC_INTERFACE, json_schema_extra=_INTERFACE_INDEX)],
-    energy_release: Annotated[dict | None, Field(description=_A_IC_ERR, json_schema_extra=_keys(PIPE.ERR_KEYS, _D_ERR))] = None,
+    energy_release: Annotated[dict | None, Field(description=_A_IC_ERR, json_schema_extra=_keys(PIPE.ERR_KEYS, _D_ERR, closed=True))] = None,
     toughness: Annotated[dict | None, Field(description=_A_IC_TOUGH, json_schema_extra=_keys(PIPE.TOUGH_KEYS, _D_TOUGH))] = None,
     reference_length: Annotated[float | None, Field(description=_A_IC_REFLEN, json_schema_extra=_POSITIVE)] = None,
     r_curve: Annotated[dict | None, Field(description=_A_IC_RCURVE, json_schema_extra=_keys(PIPE.RCURVE_KEYS, _D_RCURVE))] = None,
@@ -1481,7 +1482,7 @@ def assess_crack_growth_rate(
     ply: Annotated[int, Field(description=_A_CG_PLY, json_schema_extra=_PLY_INDEX)],
     delta_stress: Annotated[float, Field(description=_A_CG_DSTRESS, json_schema_extra=_POSITIVE)],
     growth: Annotated[dict | None, Field(description=_A_CG_GROWTH, json_schema_extra=_keys(PIPE.GROWTH_KEYS, _D_GROWTH))] = None,
-    cycle: Annotated[dict | None, Field(description=_A_CG_CYCLE, json_schema_extra=_keys(PIPE.CYCLE_KEYS, _D_CYCLE))] = None,
+    cycle: Annotated[dict | None, Field(description=_A_CG_CYCLE, json_schema_extra=_keys(PIPE.CYCLE_KEYS, _D_CYCLE, closed=True))] = None,
     stress_ratio: Annotated[float, Field(description=_A_CG_R, json_schema_extra=_range(exclusive_minimum=-1, exclusive_maximum=1))] = 0.0,
     fracture: Annotated[dict | None, Field(description=_A_CG_FRACTURE, json_schema_extra=_K_IC)] = None,
     roughness: Annotated[dict | None, Field(description=_A_CG_ROUGH, json_schema_extra=_keys(PIPE.ROUGHNESS_KEYS, _D_ROUGHNESS))] = None,

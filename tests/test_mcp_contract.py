@@ -271,7 +271,28 @@ def _closed_cases():
         ("assess_free_edge_delamination", "fracture",
          {"laminate": fe["laminate"], "loads": {"N": [100.0, 0.0, 0.0]},
           "fracture": {"G_Ic": 0.2, "G_IIc": 0.6, "colour": 1.0}}),
+        ("assess_crack_shielding", "fracture",
+         {"laminate": _glass(3), "target_ply": 1, "fracture": {"gamma_c": 0.01}}),
+        ("compute_interlaminar_stresses", "shear",
+         {"laminate": fe["laminate"], "shear": {"Vx": 10.0, "vy": 5.0}}),
+        ("assess_sandwich_local_failure", "shear",
+         {"laminate": _sandwich(), "core": {"Ez": 100.0, "Gc": 30.0}, "shear": {"Vx": 1.0, "vy": 1.0}}),
+        ("assess_crack_tip_field", "crack",
+         {"laminate": _glass(1), "ply": 0, "applied_stress": 100.0, "crack": {"a": 0.01, "note": 1}}),
+        ("assess_brittle_fracture", "flaw",
+         {"laminate": _glass(1), "ply": 0, "fracture": {"K_Ic": 23.7}, "flaw": {"a": 0.01, "note": 1}}),
+        ("assess_interface_crack", "energy_release",
+         {"laminate": fe["laminate"], "interface": 0, "energy_release": {"G": 0.1}}),
+        ("assess_crack_growth_rate", "cycle",
+         {"laminate": _glass(1), "ply": 0, "delta_stress": 100.0,
+          "cycle": {"a_initial": 0.5, "a_final": 2.0, "note": 1}}),
     ]
+
+
+def _glass(n):
+    return {"unit_system": "SI_mm", "laminae": [
+        {"material": {"type": "isotropic", "E": 71000.0, "nu": 0.22}, "angle_deg": 0.0, "thickness": 0.1}
+        for _ in range(n)]}
 
 
 @pytest.mark.parametrize("tool,arg,arguments", _closed_cases(),

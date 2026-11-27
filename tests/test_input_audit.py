@@ -96,3 +96,41 @@ def test_spectrum_block_needs_loads_max():
     env = srv.estimate_spectrum_life(fat["laminate"], blocks=[{"loads_min": fat["loads_min"], "cycles": 1000.0}])
     assert env["data"] is None and env["errors"][0]["code"] == "E100"
     assert env["errors"][0]["field"] == "blocks[0].loads_max"
+
+
+# ── 물리적으로 양수인 중첩 칸 — 음수 · 0 을 말없이 받던 열넷(C4 탐침이 찾았다) ─────────
+_CRACK_PLATE = _lam([(ISO, 0)], t=2.0)
+_G1 = {"unit_system": "SI_mm", "laminae": [
+    {"material": {"type": "isotropic", "E": 71000.0, "nu": 0.22, "sigma_y": 3000.0},
+     "angle_deg": 0.0, "thickness": 0.1}]}
+_CT = dict(laminate=_G1, ply=0, applied_stress=100.0)
+_BR = dict(laminate=_G1, ply=0, fracture={"K_Ic": 23.7}, applied_stress=100.0)
+_CGR = dict(laminate=_CRACK_PLATE, ply=0, delta_stress=100.0)
+_CASES = [   # (도구, 인자, 고친 칸이 든 객체, 그 밖의 인자, 나와야 할 것)
+    ("assess_crack_tip_field", "crack", {"a": 0.01, "thickness": -1.0}, _CT, "E100"),
+    ("assess_crack_tip_field", "crack", {"a": 0.01, "Y": 0.0}, _CT, "E100"),
+    ("assess_crack_tip_field", "hardening", {"n": 5.0, "I_n": 4.0, "alpha": -1.0}, {**_CT, "crack": {"a": 0.01}}, "W120"),
+    ("assess_crack_tip_field", "hardening", {"n": 5.0, "I_n": 4.0, "eps_0": 0.0}, {**_CT, "crack": {"a": 0.01}}, "W120"),
+    ("assess_brittle_fracture", "flaw", {"a": 0.001, "Y": -1.12}, {k: v for k, v in _BR.items() if k != "applied_stress"}, "E100"),
+    ("assess_brittle_fracture", "weibull", {"m": 8.0, "sigma_0": 300.0, "volume": -1.0}, _BR, "W120"),   # E501 이었다
+    ("assess_brittle_fracture", "weibull", {"m": 8.0, "sigma_0": 300.0, "volume_0": 0.0}, _BR, "W120"),
+    ("assess_brittle_fracture", "slow_crack_growth", {"A": 1e-3, "n": 16.0, "duration_s": -1.0}, _BR, "W120"),
+    ("assess_interface_crack", "energy_release", {"G_I": -0.1, "G_II": 0.1}, dict(laminate=_lam([(T300, 0), (T300, 90)]), interface=0), "E100"),
+    ("assess_crack_growth_rate", "cycle", {"a_initial": -0.5, "a_final": 2.0}, _CGR, "E100"),
+    ("assess_crack_growth_rate", "cycle", {"a_initial": 2.0, "a_final": 0.5}, _CGR, "E100"),   # 줄어드는 균열
+    ("assess_crack_growth_rate", "cycle", {"a_initial": 0.5, "a_final": 2.0, "Y": 0.0}, _CGR, "E100"),
+    ("assess_crack_growth_rate", "growth", {"C": 1e-11, "m": 3.0, "gamma": 1.5}, _CGR, "W120"),   # 설명은 0~1
+    ("assess_crack_growth_rate", "growth", {"C": 1e-11, "m": 3.0, "delta_K_th": -1.0}, _CGR, "W120"),
+    ("assess_crack_growth_rate", "roughness", {"hurst": 0.8, "sigma_0": -0.001}, _CGR, "W120"),
+]
+
+
+@pytest.mark.parametrize("tool,arg,obj,rest,expect", _CASES)
+def test_non_positive_physical_values_are_refused_or_skipped(tool, arg, obj, rest, expect):
+    env = getattr(srv, tool)(**{**rest, arg: obj})
+    if expect == "E100":
+        assert env["data"] is None and env["errors"][0]["code"] == "E100", env["errors"]
+        assert env["errors"][0]["field"].startswith(arg)
+    else:
+        assert env["errors"] == [], env["errors"]
+        assert any(c == "W120" and (f or "").startswith(arg) for c, f in _codes(env, "warnings"))

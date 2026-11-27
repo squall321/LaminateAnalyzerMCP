@@ -5457,6 +5457,9 @@ def run_crack_tip(payload, ply, crack, applied_stress, applied_shear=None,
                    detail=f'crack 은 {{{", ".join(CRACK_KEYS)}}} 중의 키만 받습니다')
     elif not _num_ok(crack.get("a")):
         err = item("E100", field="crack.a", detail="crack.a(균열 크기)는 양수여야 합니다")
+    elif any(k in crack and not _num_ok(crack[k]) for k in ("width", "thickness", "Y")):
+        # 음수 · 0 두께와 형상계수를 말없이 받아 K · 구속 판정이 뜻을 잃었다(C4 탐침)
+        err = item("E100", field="crack", detail="crack 의 width · thickness · Y 는 주면 유한한 양수여야 합니다")
     elif not _num_ok(applied_stress, positive=False):
         err = item("E100", field="applied_stress", detail="applied_stress는 유한한 숫자여야 합니다")
     elif applied_shear is not None and not _num_ok(applied_shear, positive=False):
@@ -5630,7 +5633,9 @@ def run_crack_tip(payload, ply, crack, applied_stress, applied_shear=None,
                          detail='evaluate_at 은 {"r": 양수, "theta_deg"?: } 여야 합니다'))
 
     # ── HRR (I_n 은 지어내지 않는다) ────────────────────────────────────────
-    if isinstance(hardening, dict) and _num_ok(hardening.get("n")):
+    hard_ok = (isinstance(hardening, dict) and _num_ok(hardening.get("n"))
+               and not any(k in hardening and not _num_ok(hardening[k]) for k in ("I_n", "alpha", "eps_0")))
+    if hard_ok:
         nn = float(hardening["n"])
         r1 = r_eval if r_eval else a_si * 0.01
         blk = CT.hrr_scaling(nn, r1, r1 * 10.0)
@@ -5638,9 +5643,8 @@ def run_crack_tip(payload, ply, crack, applied_stress, applied_shear=None,
         j_use = data["J_ssy"]["plane_strain"] if plane_strain else data["J_ssy"]["plane_stress"]
         if (_num_ok(hardening.get("I_n")) and p_.sigma_y and j_use):
             amp = CT.hrr_amplitude(j_use / f["energy_area"], nn, float(hardening["I_n"]),
-                                   p_.sigma_y, float(hardening.get("eps_0") or
-                                                     p_.sigma_y / e_mod),
-                                   float(hardening.get("alpha") or 1.0), r1)
+                                   p_.sigma_y, float(hardening.get("eps_0", p_.sigma_y / e_mod)),
+                                   float(hardening.get("alpha", 1.0)), r1)
             data["hrr"]["sigma_at_reference_r"] = amp * f["modulus"] if amp else None
         else:
             warn.append(item("W120", field="hardening.I_n",
@@ -5649,7 +5653,8 @@ def run_crack_tip(payload, ply, crack, applied_stress, applied_shear=None,
                                     "**문헌 표에서 와야 하고 이 서버가 지어내지 않는다**"))
     elif hardening is not None:
         warn.append(item("W120", field="hardening.n",
-                         detail='hardening 은 {"n": 양수, "I_n"?, "alpha"?, "eps_0"?} 여야 합니다'))
+                         detail='hardening 은 {"n": 양수, "I_n"?, "alpha"?, "eps_0"?} 여야 합니다 — 주는 '
+                                '칸은 모두 양수다. HRR 을 건너뛰었다'))
 
     hash_payload = {"laminate": payload, "ply": ply, "crack": crack,
                     "applied_stress": applied_stress, "applied_shear": applied_shear,
@@ -5699,6 +5704,8 @@ def run_brittle_fracture(payload, ply, fracture, applied_stress=None, flaw=None,
     elif flaw is not None and not _num_ok(flaw.get("a")):
         # 크기가 없거나 틀린 결함을 말없이 버리고 아무것도 내지 않았다(인자 감사)
         err = item("E100", field="flaw.a", detail="flaw.a(결함 크기)는 유한한 양수여야 합니다(길이 단위)")
+    elif flaw is not None and any(k in flaw and not _num_ok(flaw[k]) for k in ("width", "Y")):
+        err = item("E100", field="flaw", detail="flaw 의 width · Y 는 주면 유한한 양수여야 합니다")
     elif applied_stress is None and flaw is None:
         err = item("E100", field="applied_stress",
                    detail="applied_stress 나 flaw 중 적어도 하나는 있어야 합니다 — "
@@ -5784,10 +5791,12 @@ def run_brittle_fracture(payload, ply, fracture, applied_stress=None, flaw=None,
     # ── Weibull 산포 ───────────────────────────────────────────────────────
     if isinstance(weibull, dict):
         extra = set(weibull) - set(WEIBULL_KEYS)
-        if extra or not (_num_ok(weibull.get("m")) and _num_ok(weibull.get("sigma_0"))):
+        # 체적은 비로만 쓰이지만 음수면 E501 로 터졌고 0 이면 P_f 가 뜻을 잃었다(C4 탐침)
+        if (extra or not (_num_ok(weibull.get("m")) and _num_ok(weibull.get("sigma_0")))
+                or any(k in weibull and not _num_ok(weibull[k]) for k in ("volume", "volume_0"))):
             warn.append(item("W120", field="weibull",
                              detail=f'weibull 은 {{{", ".join(WEIBULL_KEYS)}}} 이고 m·sigma_0 '
-                                    f'가 양수여야 합니다 — 건너뛰었다'))
+                                    f'(주면 volume · volume_0 도)가 양수여야 합니다 — 건너뛰었다'))
         else:
             m_w = float(weibull["m"])
             s0_w = float(weibull["sigma_0"]) * tosi["modulus"]
@@ -5829,10 +5838,11 @@ def run_brittle_fracture(payload, ply, fracture, applied_stress=None, flaw=None,
     # ── 느린 균열성장 (응력부식) ───────────────────────────────────────────
     if isinstance(slow_crack_growth, dict):
         extra = set(slow_crack_growth) - set(SCG_KEYS)
-        if extra or not (_num_ok(slow_crack_growth.get("A")) and _num_ok(slow_crack_growth.get("n"))):
+        if (extra or not (_num_ok(slow_crack_growth.get("A")) and _num_ok(slow_crack_growth.get("n")))
+                or ("duration_s" in slow_crack_growth and not _num_ok(slow_crack_growth["duration_s"]))):
             warn.append(item("W120", field="slow_crack_growth",
-                             detail=f'slow_crack_growth 는 {{{", ".join(SCG_KEYS)}}} 이고 A·n 이 '
-                                    f'양수여야 합니다 — 건너뛰었다'))
+                             detail=f'slow_crack_growth 는 {{{", ".join(SCG_KEYS)}}} 이고 A·n '
+                                    f'(주면 duration_s 도)이 양수여야 합니다 — 건너뛰었다'))
         elif a_si is None:
             warn.append(item("W120", field="flaw.a",
                              detail="느린 균열성장은 초기 결함크기 flaw.a 가 있어야 적분한다"))
@@ -5948,6 +5958,11 @@ def run_interface_crack(payload, interface, energy_release=None, toughness=None,
                                          or set(energy_release) - set(ERR_KEYS)):
         err = item("E100", field="energy_release",
                    detail=f'energy_release 는 {{{", ".join(ERR_KEYS)}}} 중의 키만 받습니다')
+    elif energy_release is not None and not all(_num_ok(v, positive=False) and v >= 0
+                                                for v in energy_release.values()):
+        # 음수 에너지방출률을 말없이 받아 모드비 · 판정이 뜻을 잃었다(C4 탐침). 0 은 순수 모드다
+        err = item("E100", field="energy_release",
+                   detail="energy_release 의 G_I · G_II 는 0 이상의 유한한 수여야 합니다")
     if err is not None:
         return ENV.build(data=None, errors=[err], warnings=warnings, payload=payload,
                          unit_system=si.unit_system, include_debug=include_debug, t0=t0)
@@ -6182,6 +6197,14 @@ def run_crack_growth(payload, ply, delta_stress, growth=None, cycle=None,
     elif cycle is not None and (not isinstance(cycle, dict) or set(cycle) - set(CYCLE_KEYS)):
         err = item("E100", field="cycle",
                    detail=f'cycle 은 {{{", ".join(CYCLE_KEYS)}}} 중의 키만 받습니다')
+    elif cycle is not None and any(k in cycle and not _num_ok(cycle[k])
+                                   for k in ("a_initial", "a_final", "width", "Y")):
+        # 음수 · 0 균열 크기를 말없이 받아 반복수가 뜻을 잃었다(C4 탐침)
+        err = item("E100", field="cycle",
+                   detail="cycle 의 a_initial · a_final · width · Y 는 주면 유한한 양수여야 합니다")
+    elif (cycle is not None and "a_initial" in cycle and "a_final" in cycle
+          and not cycle["a_final"] > cycle["a_initial"]):
+        err = item("E100", field="cycle.a_final", detail="a_final 은 a_initial 보다 커야 합니다(자라는 균열)")
     if err is not None:
         return ENV.build(data=None, errors=[err], warnings=warnings, payload=payload,
                          unit_system=si.unit_system, include_debug=include_debug, t0=t0)
@@ -6241,10 +6264,15 @@ def run_crack_growth(payload, ply, delta_stress, growth=None, cycle=None,
     # ── Paris·문턱·응력비 ──────────────────────────────────────────────────
     if isinstance(growth, dict):
         extra = set(growth) - set(GROWTH_KEYS)
-        if extra or not (_num_ok(growth.get("C")) and _num_ok(growth.get("m"))):
+        # 문턱은 0 이상, Walker 지수는 0~1 — 설명이 그렇게 말하는데 음수 · 1.5 를 받았다(C4 탐침)
+        bad_th = "delta_K_th" in growth and not (_num_ok(growth["delta_K_th"], positive=False)
+                                                 and growth["delta_K_th"] >= 0)
+        bad_g = "gamma" in growth and not (_num_ok(growth["gamma"], positive=False)
+                                           and 0.0 <= growth["gamma"] <= 1.0)
+        if extra or not (_num_ok(growth.get("C")) and _num_ok(growth.get("m"))) or bad_th or bad_g:
             warn.append(item("W120", field="growth",
                              detail=f'growth 는 {{{", ".join(GROWTH_KEYS)}}} 이고 C·m 이 '
-                                    f'양수여야 합니다 — 건너뛰었다'))
+                                    f'양수, delta_K_th 가 0 이상, gamma 가 0~1 이어야 합니다 — 건너뛰었다'))
         else:
             c_coeff = float(growth["C"]) * tosi["length"] / tosi["stress_intensity"] ** float(growth["m"])
             m_p = float(growth["m"])
@@ -6355,10 +6383,11 @@ def run_crack_growth(payload, ply, delta_stress, growth=None, cycle=None,
     # ── 파면 러프니스 (지표 전용) ──────────────────────────────────────────
     if isinstance(roughness, dict):
         extra = set(roughness) - set(ROUGHNESS_KEYS)
-        if extra or not _num_ok(roughness.get("hurst")):
+        if (extra or not _num_ok(roughness.get("hurst"))
+                or any(k in roughness and not _num_ok(roughness[k]) for k in ("sigma_0", "length_ratio"))):
             warn.append(item("W120", field="roughness",
                              detail=f'roughness 는 {{{", ".join(ROUGHNESS_KEYS)}}} 이고 hurst 가 '
-                                    f'0~1 이어야 합니다 — 건너뛰었다'))
+                                    f'0~1, 주면 sigma_0 · length_ratio 가 양수여야 합니다 — 건너뛰었다'))
         else:
             h = float(roughness["hurst"])
             blk = {"regime": CG.roughness_regime(h)}

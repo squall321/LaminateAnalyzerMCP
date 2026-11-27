@@ -242,3 +242,37 @@ def test_moisture_units_agree_across_the_descriptions():
     diff = TOOLS["compute_moisture_uptake"].parameters["properties"]["diffusion"]["description"]
     assert "[%M]" in diff and "D0" in diff and "J/mol" in diff
     assert "[1/%M]" in SC.IsotropicMaterial.model_fields["beta"].description
+
+
+# ── C7 결과 꼴 — outputSchema 와 구조 결과 ──────────────────────────────────────
+def test_every_tool_publishes_an_output_schema_with_real_fields():
+    for name, tool in TOOLS.items():
+        out = tool.output_schema
+        assert out and out.get("properties"), name
+        assert out.get("additionalProperties") is True, name       # 앱이 칸을 더해도 깨지지 않는다
+    env_tools = [t for n, t in TOOLS.items() if n not in ("get_server_info", "get_reference_cases")]
+    for t in env_tools:
+        assert t.output_schema["required"] == ["status", "data", "errors", "warnings",
+                                               "assumptions", "metadata"]
+        assert t.output_schema["properties"]["status"]["enum"] == ["ok", "warning", "error"]
+        assert len(json.dumps(t.output_schema, ensure_ascii=False)) < 1300   # 도구마다 실린다
+
+
+def _structured(name, arguments):
+    content, structured = anyio.run(srv.mcp.call_tool, name, arguments)
+    return json.loads(content[0].text), structured
+
+
+@pytest.mark.parametrize("name,arguments", [
+    ("compute_buckling", {"laminate": None, "panel": None, "loads": {"Nx": 1.0, "Nxy": 0.5}}),
+    ("compute_buckling", {"laminate": None, "panel": None, "boundary": "FSSS"}),
+    ("get_server_info", {}),
+    ("get_reference_cases", {}),
+    ("get_reference_cases", {"case_id": "cross_ply_fpf"}),
+    ("get_reference_cases", {"case_id": "nope"}),
+])
+def test_structured_result_says_the_same_as_the_text(name, arguments):
+    case = srv.get_reference_cases("isotropic_square_buckling")["input"]
+    args = {k: (case[k] if v is None else v) for k, v in arguments.items()}
+    text, structured = _structured(name, args)
+    assert structured == text

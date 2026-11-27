@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from itertools import product
-from typing import Annotated, get_args
+from typing import Annotated, Any, get_args
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 from mcp.types import ToolAnnotations
 
 from app import config, units
@@ -50,6 +50,40 @@ mcp = FastMCP(
 # 표지가 거짓이 되지 않게 시험이 둘을 본다(원천에 쓰기 원시어가 없다 · 불러도 전역이 안 바뀐다).
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False,
                             idempotentHint=True, openWorldHint=False)
+
+
+class ServerInfo(BaseModel):
+    """get_server_info 의 응답 꼴(포털 계약 C7) — 추가 칸을 허용한다."""
+    model_config = ConfigDict(extra="allow", json_schema_extra=ENV.no_titles)
+    server: str
+    server_version: str
+    engine_version: str
+    unit_systems: dict[str, Any]
+    limits: dict[str, Any]
+    conventions: dict[str, Any]
+    error_codes: dict[str, str]
+    input_schemas: dict[str, Any] = Field(description="인자의 칸 전체 스키마(laminate 등)")
+    determinism: str
+
+
+class ReferenceCases(BaseModel):
+    """get_reference_cases 의 응답 — 목록(cases · usage), 한 건(case_id · input · expected ·
+    tolerance), 모르는 id(error) 셋 중 하나다."""
+    model_config = ConfigDict(extra="allow", json_schema_extra=ENV.no_titles)
+    cases: list[dict[str, Any]] | None = None
+    usage: str | None = None
+    case_id: str | None = None
+    description: str | None = None
+    input: dict[str, Any] | None = None
+    expected: dict[str, Any] | None = None
+    tolerance: Any = None
+    error: Any = None
+
+    @model_serializer(mode="wrap")
+    def _present_only(self, handler):
+        # 꼴이 셋이라 칸이 다 선택이다 — 받은 칸만 내야 구조 결과가 글 결과와 같은 말을 한다
+        return {k: v for k, v in handler(self).items()
+                if k in self.model_fields_set or k in (self.model_extra or {})}
 
 
 def _alts(values) -> str:
@@ -472,7 +506,7 @@ def analyze_laminate(
                                              json_schema_extra=_enum(PIPE.NA_MODES))] = "clt_weighted",
     include_abd_6x6: Annotated[bool, Field(description=_A_INCLUDE_ABD_6X6)] = False,
     include_debug: Annotated[bool, Field(description=_A_INCLUDE_DEBUG)] = False,
-) -> dict:
+) -> ENV.Envelope:
     """적층 정의를 받아 검증→ABD→중립면→지표를 한 번에 계산한다 (권장 진입점).
 
     laminate: {unit_system: "SI"|"SI_mm", laminae: [{thickness, angle_deg, material}, ...]}.
@@ -489,7 +523,7 @@ def analyze_laminate(
 @mcp.tool(annotations=READ_ONLY)
 def validate_laminate_input(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
-) -> dict:
+) -> ENV.Envelope:
     """입력 검증만 수행한다(계산 없음). 대화형으로 입력을 구성하는 중간 단계에서 사용.
 
     오류는 {code, message, field, suggestion} 목록으로 반환되며 suggestion만 따라도
@@ -502,7 +536,7 @@ def validate_laminate_input(
 def compute_abd_matrix(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     include_abd_6x6: Annotated[bool, Field(description=_A_INCLUDE_ABD_6X6)] = False,
-) -> dict:
+) -> ENV.Envelope:
     """ABD 강성 행렬만 계산한다. A[N/m|N/mm], B[N], D[N·m|N·mm] + 정규화 Â/B̂/D̂(Pa|MPa).
 
     정규화는 Â=A/h, B̂=√12·B/h², D̂=12D/h³ (합동변환 — 양정치성 보존, 두께 스케일 불변).
@@ -515,7 +549,7 @@ def compute_neutral_axis(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     mode: Annotated[str, Field(description=_A_MODE_NA,
                                 json_schema_extra=_enum(PIPE.NA_MODES))] = "clt_weighted",
-) -> dict:
+) -> ENV.Envelope:
     """중립면 위치를 계산한다. mode: clt_weighted(기본, x·y 각각 B11/A11·B22/A22) | beam_equivalent(E_x 가중 도심).
 
     출력은 midplane 기준·bottom 기준·무차원 ζ=(z-z_bot)/h 세 표기를 항상 병기한다.
@@ -528,7 +562,7 @@ def compute_neutral_axis(
 def evaluate_laminate(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS))] = None,
-) -> dict:
+) -> ENV.Envelope:
     """평가 지표(커플링·이방성·준등방성·중립면 오프셋·조건수)와 등급, 권고를 반환한다.
 
     criteria(선택)로 기준 대비 pass/fail 판정: 지원 키 =
@@ -542,7 +576,7 @@ def solve_load_response(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ, json_schema_extra=_LOADS_NM)],
     scan_principal_direction: Annotated[bool, Field(description=_A_SCAN_PRINCIPAL)] = True,
-) -> dict:
+) -> ENV.Envelope:
     """단위 폭당 하중 N/M에 대한 응답 ε0·κ와 유효 공학 상수, V1 지표를 계산한다.
 
     loads = {"N": [Nx, Ny, Nxy], "M": [Mx, My, Mxy]} — N은 SI: N/m | SI_mm: N/mm,
@@ -560,7 +594,7 @@ def run_sensitivity_analysis(
     angle_delta_deg: Annotated[float, Field(description=_A_ANGLE_DELTA, json_schema_extra=_POSITIVE)] = 1.0,
     thickness_rel: Annotated[float, Field(description=_A_THICKNESS_REL, json_schema_extra=_POSITIVE)] = 0.01,
     modulus_rel: Annotated[float, Field(description=_A_MODULUS_REL, json_schema_extra=_POSITIVE)] = 0.01,
-) -> dict:
+) -> ENV.Envelope:
     """ply별 각도/두께/탄성계수 섭동에 대한 D̂11·coupling_ratio·ζ_x의 민감도(중앙차분).
 
     제조 공차 강건성 판단용. 결정론적이며 에이전트가 2×3×n_plies회 반복 호출할 것을 1회로 줄인다.
@@ -574,7 +608,7 @@ def run_sensitivity_analysis(
 def batch_evaluate_laminates(
     laminates: Annotated[list[dict], Field(description=_A_LAMINATES, json_schema_extra=_laminates_schema)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS))] = None,
-) -> dict:
+) -> ENV.Envelope:
     """최대 32개 적층안을 일괄 평가해 케이스당 핵심 지표 요약을 반환한다.
 
     에이전트 주도 설계 탐색 루프(후보 생성 → 일괄 평가 → 선별)의 가속용.
@@ -594,7 +628,7 @@ def generate_design_report(
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS))] = None,
     language: Annotated[str, Field(description=_A_LANGUAGE,
                                     json_schema_extra=_enum(PIPE.REPORT_LANGUAGES))] = "ko",
-) -> dict:
+) -> ENV.Envelope:
     """사람용 Markdown 리포트(report_markdown)와 LLM용 요약(summary)을 생성한다.
 
     language: "ko"(기본) | "en". 리포트에는 입력·ABD·중립면·지표·권고·경고·가정이
@@ -609,7 +643,7 @@ def compute_thermal_response(
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
     panel: Annotated[dict | None, Field(description=_A_PANEL, json_schema_extra=_PANEL_LXLY)] = None,
     delta_C: Annotated[float | None, Field(description=_A_DELTA_C)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """온도(ΔT)·흡습(ΔC) 자유변형 — 유효 CTE/CME, 곡률, ply 잔류응력, (panel 주면) 판 휨.
 
     delta_T [K] 해석엔 ply별 alpha(또는 alpha1/2), delta_C [%M] 해석엔 beta(또는 beta1/2) 필요
@@ -623,7 +657,7 @@ def compute_thermal_response(
 @mcp.tool(annotations=READ_ONLY)
 def homogenize_layer(
     components: Annotated[list[dict], Field(description=_A_COMPONENTS)],
-) -> dict:
+) -> ENV.Envelope:
     """혼합층(예: 동박률 있는 PCB 동박층)의 면내 등가 물성 — Voigt 병렬 균질화.
 
     components = [{"material": {"type":"isotropic","E":..,"nu":..,"alpha":..,"rho":..},
@@ -643,7 +677,7 @@ def assess_crack_shielding(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     target_ply: Annotated[int, Field(description=_A_TARGET_PLY, json_schema_extra=_PLY_INDEX)],
     fracture: Annotated[dict | None, Field(description=_A_FRACTURE_CRACK, json_schema_extra=_keys(PIPE.FRACTURE_CRACK_KEYS))] = None,
-) -> dict:
+) -> ENV.Envelope:
     """피보호층(취성 target ply)의 크랙 발생 문턱과 이웃 보호층의 개구 차폐를 평가한다.
 
     문헌 폐형해 기반: 터널크랙 G_ss=πσ²h/(4Ē), 임계 σ_c=√(4ĒΓ/πh)(박층 유리),
@@ -663,7 +697,7 @@ def recover_ply_stresses(
     detail: Annotated[str, Field(description=_A_DETAIL,
                                   json_schema_extra=_enum(PIPE.DETAIL_MODES))] = "auto",
     panel: Annotated[dict | None, Field(description=_A_PANEL, json_schema_extra=_PANEL_LXLY)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """층별 응력 복원 + (강도 있으면) 파손 판정 — first-ply-failure와 여유율까지.
 
     loads = {"N":[Nx,Ny,Nxy], "M":[Mx,My,Mxy]} (단위 폭당), delta_T [K]를 주면 열하중 중첩
@@ -685,7 +719,7 @@ def recover_ply_stresses(
 def check_design_rules(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     contiguity_limit: Annotated[int, Field(description=_A_CONTIGUITY_LIMIT, json_schema_extra=_range(minimum=1))] = 4,
-) -> dict:
+) -> ENV.Envelope:
     """적층 설계 규칙 검사 — 업계 관례(대칭/밸런스/10%/인접각/연속/외층 보호)를 판정한다.
 
     각 규칙은 {rule, severity(hard|guideline|info), pass, found, why_it_matters, fix_hint}로
@@ -704,7 +738,7 @@ def compute_buckling(
     boundary: Annotated[str, Field(description=_A_BOUNDARY,
                                     json_schema_extra=_enum(_BOUNDARY_VALUES))] = "simply_supported",
     loads: Annotated[dict | None, Field(description=_A_RITZ_LOADS, json_schema_extra=_keys(PIPE.RITZ_LOAD_KEYS, closed=True))] = None,
-) -> dict:
+) -> ENV.Envelope:
     """직교이방 판의 좌굴 임계하중 N_cr.
 
     panel = {"Lx","Ly"} (길이 단위 — 다른 키를 넣으면 E100). 2축 압축: load_ratio = Ny/Nx
@@ -749,7 +783,7 @@ def compute_natural_frequencies(
     n_modes: Annotated[int, Field(description=_A_N_MODES, json_schema_extra=_range(minimum=1, maximum=PIPE.MAX_FREQ_MODES))] = 5,
     boundary: Annotated[str, Field(description=_A_BOUNDARY,
                                     json_schema_extra=_enum(_BOUNDARY_VALUES))] = "simply_supported",
-) -> dict:
+) -> ENV.Envelope:
     """직교이방 판의 고유진동수 [Hz] (낮은 순 n_modes개).
 
     전 ply에 밀도(rho)가 필요하다. panel = {"Lx","Ly"}. NVH·공진 회피 1차 판단용.
@@ -771,7 +805,7 @@ def run_progressive_failure(
     loads: Annotated[dict, Field(description=_A_LOADS_REQ, json_schema_extra=_LOADS_NM)],
     discount: Annotated[float, Field(description=_A_DISCOUNT, json_schema_extra=_range(exclusive_minimum=0, maximum=PIPE.DISCOUNT_MAX))] = 0.1,
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """진행성 파손(ply discount) — FPF 이후 강성 저하를 반복해 한계하중까지 추적한다.
 
     loads = {"N":[...], "M":[...]} 하중 패턴. 반환: events(사건별 ply·모드·R),
@@ -789,7 +823,7 @@ def compute_interlaminar_stresses(
     shear: Annotated[dict, Field(description=_A_SHEAR_REQ, json_schema_extra=_keys(("Vx", "Vy")))],
     detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL,
                                   json_schema_extra=_enum(PIPE.DETAIL_MODES_AUTO_FULL))] = "auto",
-) -> dict:
+) -> ENV.Envelope:
     """층간 전단응력 τxz·τyz 분포와 ILSS 여유 — 박리(delamination) 위험 판단.
 
     shear = {"Vx": , "Vy": } 단위 폭당 횡전단력(굽힘 모멘트의 공간 구배 = 전단력;
@@ -810,7 +844,7 @@ def estimate_fatigue_life(
     detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL,
                                   json_schema_extra=_enum(PIPE.DETAIL_MODES_AUTO_FULL))] = "auto",
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """하중 사이클에 대한 ply별 피로 수명(반복 횟수) 추정.
 
     loads_max/loads_min = {"N":[...], "M":[...]} (단위 폭당). loads_min 생략 시 0 → 영-인장(R=0).
@@ -831,7 +865,7 @@ def compute_bistable_shapes(
     panel: Annotated[dict, Field(description=_A_PANEL_REQ, json_schema_extra=_PANEL_LXLY)],
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
     delta_C: Annotated[float | None, Field(description=_A_DELTA_C)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """비대칭 적층의 경화 후 실제 형상 — 쌍안정(원통 2개) 분기와 임계 판 크기.
 
     선형 CLT(compute_thermal_response)는 판 크기와 무관하게 안장 하나만 준다. 실제로는
@@ -855,7 +889,7 @@ def compute_large_deflection(
     pressure: Annotated[float, Field(description=_A_PRESSURE)],
     edge_condition: Annotated[str, Field(description=_A_EDGE_CONDITION,
                                           json_schema_extra=_enum(PIPE.EDGE_CONDITIONS))] = "movable",
-) -> dict:
+) -> ENV.Envelope:
     """균일압력 하 판의 기하 비선형(von Karman) 대처짐 — 막 효과로 인한 강성 증가.
 
     선형 해는 w ∝ q 지만, w가 두께 수준을 넘으면 막 신장이 개입해 실제 처짐이 훨씬
@@ -877,7 +911,7 @@ def compute_postbuckling(
     panel: Annotated[dict, Field(description=_A_PANEL_REQ, json_schema_extra=_PANEL_LXLY)],
     applied_Nx: Annotated[float, Field(description=_A_APPLIED_NX, json_schema_extra=_POSITIVE)],
     load_ratio: Annotated[float, Field(description=_A_LOAD_RATIO)] = 0.0,
-) -> dict:
+) -> ENV.Envelope:
     """좌굴 후 거동 — N > N_cr 에서도 판은 즉시 무너지지 않는다.
 
     compute_buckling은 N_cr까지만 답한다. 실제 박판은 좌굴 후에도 하중을 더 받으며,
@@ -896,7 +930,7 @@ def compute_postbuckling(
 def solve_nonlinear_shear_response(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ, json_schema_extra=_LOADS_NM)],
-) -> dict:
+) -> ENV.Envelope:
     """재료 면내 전단 비선형(Hahn–Tsai) 응답 — 전단 지배 적층이 선형보다 훨씬 무른 이유.
 
     UD 복합재의 면내 전단은 기지 지배라 뚜렷이 비선형이다: γ12 = τ12/G12 + S6666·τ12³.
@@ -918,7 +952,7 @@ def assess_free_edge_delamination(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ, json_schema_extra=_LOADS_NM)],
     fracture: Annotated[dict | None, Field(description=_A_FRACTURE_EDGE, json_schema_extra=_keys(PIPE.FRACTURE_EDGE_KEYS, closed=True))] = None,
-) -> dict:
+) -> ENV.Envelope:
     """자유 가장자리 박리 — 면내 강도로는 안전한데 가장자리에서 먼저 뜯기는 경우를 잡는다.
 
     recover_ply_stresses 가 "여유 있음"이라고 답해도 자유 가장자리에서는 각 ply 의
@@ -950,7 +984,7 @@ def derive_lamina_from_constituents(
                                  json_schema_extra=_enum(PIPE.MICRO_MODELS))] = "halpin_tsai",
     xi_E2: Annotated[float | None, Field(description=_A_XI_E2, json_schema_extra=_POSITIVE)] = None,
     xi_G12: Annotated[float | None, Field(description=_A_XI_G12, json_schema_extra=_POSITIVE)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """섬유+수지 → lamina 직교이방 물성. ply 물성을 모를 때 체인의 시작점.
 
     homogenize_layer 는 등방 병렬 혼합이라 동박층 같은 혼합층 전용이다 — 이 도구가
@@ -979,7 +1013,7 @@ def compute_moisture_uptake(
     time_s: Annotated[float | None, Field(description=_A_TIME_S, json_schema_extra=_range(minimum=0))] = None,
     mode: Annotated[str, Field(description=_A_MOISTURE_MODE,
                                 json_schema_extra=_enum(PIPE.MOISTURE_MODES))] = "absorption",
-) -> dict:
+) -> ENV.Envelope:
     """흡습에 **시간 축**을 준다 — "며칠이면 포화하나", "베이크 몇 시간" 에 답한다.
 
     compute_thermal_response 는 흡습 변형(delta_C)만 다루고 시간이 없다. 이 도구가
@@ -1000,7 +1034,7 @@ def assess_partial_composite_bending(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     span: Annotated[float, Field(description=_A_SPAN, json_schema_extra=_POSITIVE)],
     core_ply: Annotated[int | None, Field(description=_A_CORE_PLY, json_schema_extra=_CORE_INDEX)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """순응 중간층(OCA·PSA)이 끼면 CLT 굽힘강성이 과대평가된다 — 그 배수를 준다.
 
     CLT 는 모든 층이 **완전합성**으로 함께 굽는다고 가정한다(평면 유지). 폴더블 스택처럼
@@ -1030,7 +1064,7 @@ def solve_prescribed_curvature(
                                  json_schema_extra=_enum(PIPE.WIDTH_MODES))] = "free",
     epsilon0: Annotated[list | None, Field(description=_A_EPSILON0)] = None,
     loads: Annotated[dict | None, Field(description=_A_PRESC_LOADS, json_schema_extra=_LOADS_NM)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """**변위 제어** — 곡률·굽힘반경을 지정한다. 폴더블·롤투롤·맨드릴 굽힘의 실제 구속이다.
 
     다른 도구는 전부 힘 제어(N/M)라 에이전트가 M = D·κ 지름길을 쓰게 되는데, 비대칭
@@ -1056,7 +1090,7 @@ def compute_failure_envelope(
                                  json_schema_extra=_enum(PIPE.ENVELOPE_PLANES))] = "Nx-Ny",
     magnitude: Annotated[float | None, Field(description=_A_MAGNITUDE, json_schema_extra=_POSITIVE)] = None,
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """하중 **방향**에 대한 파손 포락선 — 어느 방향이 가장 약한지 결정론적으로 준다.
 
     지금까지 최소점을 찾는 유일한 방법이 비결정론적 반복 호출이었다. 고정 **72방향**
@@ -1080,7 +1114,7 @@ def solve_required_thickness_scale(
     load_ratio: Annotated[float, Field(description=_A_LOAD_RATIO)] = 0.0,
     boundary: Annotated[str, Field(description=_A_BOUNDARY,
                                     json_schema_extra=_enum(_BOUNDARY_VALUES))] = "simply_supported",
-) -> dict:
+) -> ENV.Envelope:
     """목표 좌굴 여유를 만족하는 **최소 두께 배율**을 폐형해로 역산한다.
 
     전 ply 를 균일 배율 s 로 키우면 D ∝ s³ 이므로 **N_cr ∝ s³** 이다(실측 전 자리 일치).
@@ -1101,7 +1135,7 @@ def assess_sandwich_local_failure(
     applied: Annotated[dict | None, Field(description=_A_APPLIED, json_schema_extra=_LOADS_NM)] = None,
     shear: Annotated[dict | None, Field(description=_A_SHEAR_OPT, json_schema_extra=_keys(("Vx", "Vy")))] = None,
     core_ply: Annotated[int | None, Field(description=_A_CORE_PLY, json_schema_extra=_CORE_INDEX)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """샌드위치 국부 파손 — 면재 강도가 통과해도 여기서 먼저 걸린다.
 
     compute_natural_frequencies·compute_buckling 이 R_s>0.02 로 "샌드위치는 CLT 밖"이라고
@@ -1124,7 +1158,7 @@ def estimate_spectrum_life(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     blocks: Annotated[list, Field(description=_A_BLOCKS)],
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """변진폭 하중 스펙트럼 — Miner 누적손상. 손으로 Σn/N 을 합산하지 말 것.
 
     estimate_fatigue_life 는 등진폭 단일 블록만 받는다. 블록마다 지배 성분이 다르면
@@ -1141,7 +1175,7 @@ def estimate_spectrum_life(
 @mcp.tool(annotations=READ_ONLY)
 def homogenize_patterned_layer(
     components: Annotated[list[dict], Field(description=_A_COMPONENTS)],
-) -> dict:
+) -> ENV.Envelope:
     """방향성 패턴층(동박 트레이스 등) → **직교이방** 물성. 패턴 방향을 살린다.
 
     homogenize_layer 는 등방 Voigt 라 방향이 사라진다 — 동박 패턴 방향만 다른 스택업
@@ -1171,7 +1205,7 @@ def assess_bonded_lap_joint(
     laminate_2: Annotated[dict | None, Field(description=_A_LAMINATE_2, json_schema_extra=_laminate_schema)] = None,
     joint_type: Annotated[str, Field(description=_A_JOINT_TYPE,
                                       json_schema_extra=_enum(PIPE.JOINT_TYPES))] = "double_lap",
-) -> dict:
+) -> ENV.Envelope:
     """접착 겹치기 이음 — "겹침을 늘리면 강해진다"는 직관을 반박한다.
 
     Volkersen 전단지연: ω²=(G_a/t_a)(1/EA₁+1/EA₂), τ_peak/τ_avg=(ωL/2)coth(ωL/2).
@@ -1196,7 +1230,7 @@ def assess_notched_strength(
     unnotched_strength: Annotated[float | None, Field(description=_A_UNNOTCHED, json_schema_extra=_POSITIVE)] = None,
     d0: Annotated[float | None, Field(description=_A_D0, json_schema_extra=_POSITIVE)] = None,
     a0: Annotated[float | None, Field(description=_A_A0, json_schema_extra=_POSITIVE)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """원공 노치 — **확정값 K_T** 와 **조건부값 σ_OH** 를 분리해서 준다.
 
     K_T∞ = 1 + √(2(√(Ex/Ey) − νxy) + Ex/Gxy) 는 **순수 폐형해**다(등방에서 정확히 3).
@@ -1224,7 +1258,7 @@ def solve_stress_relaxation(
                                  json_schema_extra=_enum(PIPE.WIDTH_MODES))] = "free",
     epsilon0: Annotated[list | None, Field(description=_A_EPSILON0)] = None,
     span: Annotated[float | None, Field(description=_A_SPAN_OPT, json_schema_extra=_POSITIVE)] = None,
-) -> dict:
+) -> ENV.Envelope:
     """**곡률을 고정한 채** 점탄성층이 이완할 때 M(t)·ply 응력이 떨어지는 것을 본다.
 
     점탄성만 단독으로 보면 값이 작다 — 얇고 무른 층은 ABD 기여가 작아 자유 경계 곡률이
@@ -1250,7 +1284,7 @@ def solve_stress_relaxation(
 def get_reference_cases(
     case_id: Annotated[str | None, Field(description=_A_CASE_ID,
                                             json_schema_extra=_enum(sorted(REF.CASES)))] = None,
-) -> dict:
+) -> ReferenceCases:
     """내장 기준 케이스를 반환한다. case_id 생략 시 목록.
 
     각 케이스는 완전한 입력 payload(input.laminate)와 폐형해 기대값(expected)을 포함하므로,
@@ -1270,7 +1304,7 @@ def assess_crack_tip_field(
     evaluate_at: Annotated[dict | None, Field(description=_A_CT_EVAL, json_schema_extra=_keys(("r", "theta_deg")))] = None,
     fracture: Annotated[dict | None, Field(description=_A_CT_FRACTURE, json_schema_extra=_K_IC)] = None,
     hardening: Annotated[dict | None, Field(description=_A_CT_HARDENING, json_schema_extra=_keys(PIPE.HARDENING_KEYS))] = None,
-) -> dict:
+) -> ENV.Envelope:
     """**균열선단 장과 소성역** — 이 서버에 K(응력확대계수)가 없던 것을 메운다.
 
     지금까지 파괴 쪽은 에너지 기반 폐형해(터널크랙 G_ss·O'Brien ERR·BK 혼합모드)만 있어
@@ -1298,7 +1332,7 @@ def assess_brittle_fracture(
     flaw: Annotated[dict | None, Field(description=_A_BR_FLAW, json_schema_extra=_keys(PIPE.FLAW_KEYS))] = None,
     weibull: Annotated[dict | None, Field(description=_A_BR_WEIBULL, json_schema_extra=_keys(PIPE.WEIBULL_KEYS))] = None,
     slow_crack_growth: Annotated[dict | None, Field(description=_A_BR_SCG, json_schema_extra=_keys(PIPE.SCG_KEYS))] = None,
-) -> dict:
+) -> ENV.Envelope:
     """**취성 파괴** — 폴더블 UTG 의 실제 지배 파손이다. 강도는 하나의 값이 아니다.
 
     셋을 함께 답한다. ① **임계 결함크기** a_c = (1/π)(K_Ic/Yσ)² — 이보다 큰 결함은 그
@@ -1325,7 +1359,7 @@ def assess_interface_crack(
     reference_length: Annotated[float | None, Field(description=_A_IC_REFLEN, json_schema_extra=_POSITIVE)] = None,
     r_curve: Annotated[dict | None, Field(description=_A_IC_RCURVE, json_schema_extra=_keys(PIPE.RCURVE_KEYS))] = None,
     power_law: Annotated[dict | None, Field(description=_A_IC_POWERLAW, json_schema_extra=_keys(PIPE.POWER_LAW_KEYS))] = None,
-) -> dict:
+) -> ENV.Envelope:
     """**복합재·계면 균열** — assess_crack_tip_field(등방)가 막아 둔 자리를 받는다.
 
     넷을 낸다. ① **직교이방 선단**(Sih–Paris–Irwin) G_I = K_I²·√(a₁₁a₂₂/2)·√(…) —
@@ -1355,7 +1389,7 @@ def assess_crack_growth_rate(
     stress_ratio: Annotated[float, Field(description=_A_CG_R, json_schema_extra=_range(exclusive_minimum=-1, exclusive_maximum=1))] = 0.0,
     fracture: Annotated[dict | None, Field(description=_A_CG_FRACTURE, json_schema_extra=_K_IC)] = None,
     roughness: Annotated[dict | None, Field(description=_A_CG_ROUGH, json_schema_extra=_keys(PIPE.ROUGHNESS_KEYS))] = None,
-) -> dict:
+) -> ENV.Envelope:
     """**균열성장(손상허용)** — da/dN = C(ΔK)^m. 이 도구는 **전부 B등급이다.**
 
     식의 모양은 문헌 확립이지만 **값이 시험 피팅 상수에 종속된다**(C·m·ΔK_th·γ·Hurst).
@@ -1384,7 +1418,7 @@ def build_laminate_from_geometry(
     bend: Annotated[dict | None, Field(description=_A_GI_BEND)] = None,
     load_axis: Annotated[str | None, Field(description=_A_GI_LOADAXIS,
                                               json_schema_extra=_enum(("L1", "L2")))] = None,
-) -> dict:
+) -> ENV.Envelope:
     """**StepForge 형상 → 이 서버의 laminate 입력.** 형상이 아는 것과 모르는 것을 가른다.
 
     StepForge `stackup_profile` 은 이 서버의 `laminate` 모양을 보고 만들어졌고
@@ -1403,7 +1437,7 @@ def build_laminate_from_geometry(
                     angles=angles, panel=panel, bend=bend, load_axis=load_axis)
 
 @mcp.tool(annotations=READ_ONLY)
-def get_server_info() -> dict:
+def get_server_info() -> ServerInfo:
     """서버·엔진 버전, 지원 단위계, 한계값, Tool·오류코드 목록을 반환한다."""
     return {
         "server": config.SERVER_NAME,

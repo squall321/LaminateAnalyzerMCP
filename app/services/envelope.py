@@ -7,6 +7,10 @@ import math
 import time
 from datetime import datetime, timezone
 
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
 from app import config, units
 
 BASE_ASSUMPTIONS = [
@@ -15,6 +19,39 @@ BASE_ASSUMPTIONS = [
     "열·흡습 잔류변형은 delta_T/delta_C를 준 해석에서만 반영됨 (미지정이면 기계 하중만)",
     "N·M은 단위 폭당 물리량 (SI: N/m, N·m/m)",
 ]
+
+
+# ── 응답의 꼴(MCP outputSchema, 포털 계약 C7) ────────────────────────────────────
+# `build()` 가 내는 dict 를 그대로 적는다 — 봉투를 바꾸지 않는다(소비처가 이 꼴을 읽는다, 계약
+# P3). 앱이 칸을 더해도 깨지지 않게 추가 칸을 허용한다. 스키마는 도구마다 실리므로 짧게 둔다 —
+# pydantic 이 칸마다 붙이는 title 을 걷어 내고 설명은 뜻이 있는 칸에만 단다(봉투 하나 약 1 KB).
+def no_titles(schema: dict) -> None:
+    """pydantic 이 붙이는 title 을 걷어 낸다 — 칸 이름과 같은 글이라 문맥만 늘린다."""
+    schema.pop("title", None)
+    for prop in schema.get("properties", {}).values():
+        prop.pop("title", None)
+
+
+class Issue(BaseModel):
+    """오류 · 경고 한 건 — code 는 get_server_info 의 error_codes 에 있다."""
+    model_config = ConfigDict(extra="allow", json_schema_extra=no_titles)
+    code: str
+    name: str
+    message: str
+    suggestion: str
+    field: str | None = None
+
+
+class Envelope(BaseModel):
+    """모든 계산 도구의 응답 — status 가 error 면 data 는 null 이고 errors 에 까닭이 있다."""
+    model_config = ConfigDict(extra="allow", json_schema_extra=no_titles)
+    status: Literal["ok", "warning", "error"] = Field(
+        description="warning 이면 답은 있고 warnings 를 사용자에게 전해야 한다")
+    data: dict[str, Any] | None = Field(description="도구마다의 결과 — 칸은 도구 설명이 말한다")
+    errors: list[Issue]
+    warnings: list[Issue]
+    assumptions: list[str]
+    metadata: dict[str, Any] = Field(description="판 · 입력 단위계 · 계산 방법 · 입력 해시")
 
 
 def canonical_json(obj) -> str:

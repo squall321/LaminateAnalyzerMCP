@@ -66,9 +66,8 @@ STEPFORGE_FIELDS_DIAGNOSTIC_ONLY: dict[str, tuple[str, ...]] = {
 GEOMETRY_CANNOT_KNOW = {
     "angle_deg": ("섬유 적층각 — 형상에 없다(공정 스펙이다). 등방 층은 0 으로 둬도 "
                   "무해하지만 직교이방 층은 반드시 받아야 한다"),
-    "material_properties": ("E·ν·강도·피로 — 형상에 없다. MaterialTwin "
-                            "(mcp__materialtwin__get_material_properties)에서 받아 "
-                            "materials 인자로 넣는다"),
+    "material_properties": ("E·ν·강도·피로 — 형상에 없다. MaterialTwin 앱의 "
+                            "get_material_properties 에서 받아 materials 인자로 넣는다"),
     "load_axis": ("압축 하중이 외곽의 어느 변을 따라 걸리나 — 형상에 없다. StepForge 의 "
                   "L1 ≥ L2 는 **기하 순서**이고 이 서버의 {Lx, Ly} 는 **하중 순서**다"
                   "(Nx 가 Lx 축을 따른다). 세장 판에서 뒤집으면 N_cr 이 실측 최대 4.0배 "

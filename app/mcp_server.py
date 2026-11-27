@@ -291,7 +291,7 @@ _A_GI_STACKUP = ("StepForge `stackup_profile` 의 응답 전체(또는 그 `for_
                  "전하고 멈춘다. `full=true` 로 불러야 블록이 온다.")
 _A_GI_MATERIALS = ('재질 이름 → 물성 객체 지도 {"GLASS": {"type":"isotropic","E":71000,'
                    '"nu":0.22}, "OCA": {...}} — **형상에는 물성이 없다.** 에이전트가 '
-                   'MaterialTwin(mcp__materialtwin__get_material_properties)에서 받아 넣는다. '
+                   'MaterialTwin 앱의 get_material_properties 에서 받아 넣는다. '
                    '이 서버는 다른 MCP 를 돌려 부르지 않는다.')
 _A_GI_ANGLES = ("층 순서대로의 섬유 적층각 [deg] — **형상에는 적층각이 없다**(공정 스펙이다). "
                 "등방 층만이면 생략해도 0 으로 채운다. 직교이방 층이 하나라도 있으면 "

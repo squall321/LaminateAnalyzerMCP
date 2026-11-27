@@ -20,7 +20,7 @@ from app.services import reference_cases as REF
 from app.solver import cracktip as CT
 from app.solver import plate_navier as NAV
 
-_INSTRUCTIONS = """적층 복합재 중립면·ABD·평가 지표를 결정론적으로 계산하는 서버.
+_INSTRUCTIONS = """적층 복합재의 강성 · 중립면 · 강도 · 좌굴 · 열변형 · 파괴를 결정론적으로 계산하는 서버.
 - 진입점은 analyze_laminate (검증→ABD→중립면→지표 원샷). 완전한 입력 예시는 get_reference_cases로 확인.
 - 대표 업무 다섯(목적 · 입구 도구 · 차례)은 리소스 laminate://guide 에 있다.
 - laminae[0]이 최하단(bottom) ply. 각도는 deg, +x→섬유1축 CCW 양수. N/M은 단위 폭당 물리량.

@@ -24,3 +24,6 @@ SI_MODULUS_SUSPECT_LOW = 1.0      # SI에서 1 <= E < 1e6 Pa 면 의심
 SI_MODULUS_SUSPECT_HIGH = 1.0e6
 SI_THICKNESS_SUSPECT = 1.0        # SI에서 두께 > 1 m 면 의심
 SI_MM_MODULUS_SUSPECT = 1.0e7     # SI_mm에서 E > 1e7 MPa 면 의심
+# 밀도 — 물리적으로 10 ~ 1e5 kg/m³(폼 코어 ~ 오스뮴의 4배). 밖이면 단위 착오를 의심한다
+SI_RHO_SUSPECT = (10.0, 1.0e5)            # kg/m³ — g/cm³(1.6)·t/mm³ 값이 여기 걸린다
+SI_MM_RHO_SUSPECT = (1.0e-11, 1.0e-7)     # t/mm³ — kg/m³(1600)·g/cm³(1.6) 값이 여기 걸린다

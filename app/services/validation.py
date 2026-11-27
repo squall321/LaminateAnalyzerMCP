@@ -179,6 +179,17 @@ def validate_and_convert(payload) -> tuple[SiLaminate | None, list[dict], list[d
         if us == "SI" and lam.thickness > config.SI_THICKNESS_SUSPECT:
             warnings.append(item("W110", field=f"{base}.thickness",
                                  detail=f"{base}.thickness = {lam.thickness} m — mm 값을 SI(m)에 넣은 착오일 수 있습니다"))
+        # 밀도 — SI_mm 의 t/mm³ 칸에 kg/m³ 를 넣으면 진동수 · 면밀도가 자릿수로 틀린다(경고 없이 받았었다)
+        rho = getattr(m, "rho", None)
+        if isinstance(rho, (int, float)) and rho > 0:
+            lo, hi = config.SI_MM_RHO_SUSPECT if us == "SI_mm" else config.SI_RHO_SUSPECT
+            if not lo <= rho <= hi:
+                hint = ("kg/m³(예 1600)나 g/cm³(예 1.6) 값을 SI_mm(t/mm³)에 넣은 착오일 수 있습니다 — "
+                        "1600 kg/m³ = 1.6e-9 t/mm³" if us == "SI_mm" else
+                        "g/cm³(예 1.6)나 t/mm³ 값을 SI(kg/m³)에 넣은 착오일 수 있습니다 — "
+                        "1.6 g/cm³ = 1600 kg/m³")
+                warnings.append(item("W110", field=f"{base}.material.rho",
+                                     detail=f"{base}.material.rho = {rho} — {hint}"))
 
         # W120 가정 상수 (§16.3)
         if m.source is not None and m.source.type == "assumed":

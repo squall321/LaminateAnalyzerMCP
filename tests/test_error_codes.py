@@ -114,6 +114,25 @@ def test_w110_unit_heuristics():
     assert "W110" in codes_of(PIPE.run_analysis(mm_pa_mistake), "warnings")
 
 
+
+@pytest.mark.parametrize("unit_system,rho,suspect", [
+    ("SI_mm", 1600.0, True),      # kg/m³ 를 t/mm³ 칸에 — 진동수가 1e6배 어긋난다
+    ("SI_mm", 1.6, True),         # g/cm³
+    ("SI_mm", 1.6e-9, False),     # 맞는 t/mm³
+    ("SI", 1600.0, False),        # 맞는 kg/m³
+    ("SI", 1.6, True),            # g/cm³ 를 kg/m³ 칸에
+    ("SI", 1.6e-9, True),         # t/mm³ 를 kg/m³ 칸에
+])
+def test_w110_density_magnitude(unit_system, rho, suspect):
+    """밀도에만 자릿수 검사가 없었다 — SI_mm 에 1600 을 넣어도 조용히 받아 진동수가 1e6배 틀렸다."""
+    t = 0.125 if unit_system == "SI_mm" else 0.000125
+    mat = dict(T300_MM, rho=rho)
+    if unit_system == "SI":
+        mat.update(E1=181e9, E2=10.3e9, G12=7.17e9)
+    env = PIPE.run_analysis(lam([{"thickness": t, "angle_deg": 0, "material": mat}], unit_system=unit_system))
+    fields = [w.get("field", "") for w in env["warnings"] if w["code"] == "W110"]
+    assert any(f.endswith("material.rho") for f in fields) is suspect, fields
+
 def test_w111_thin_ply():
     env = PIPE.run_analysis(lam([ply(t=1.0), ply(t=1.0e-7)]))
     assert "W111" in codes_of(env, "warnings")

@@ -1053,3 +1053,15 @@ def test_sound_panel_stays_quiet_about_soundness():
                                            angles=[0.0, 0.0], load_axis="L1")
     assert env["data"]["panel_resolution"]["source"] == "stepforge_L1_L2"
     assert [w for w in env["warnings"] if "온전하지 않다" in w["message"]] == []
+
+
+@pytest.mark.parametrize("panel", [{"lx": 300.0, "ly": 16.1},                  # 키 오타 — 말없이 버렸다
+                                   {"Lx": 300.0, "Ly": 16.1, "unit": "mm"},    # 군더더기 키
+                                   {"Lx": -300.0, "Ly": 0.0},                  # ready: true · panel {-300, 0}
+                                   {"L1": 300.0}])
+def test_panel_override_is_taken_or_refused_never_dropped(panel):
+    """실제 치수를 준 사용자는 그 치수로 풀었다고 믿는다 — 받거나 까닭과 함께 거절한다."""
+    env = srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL}, panel=panel)
+    assert env["data"] is None and env["errors"][0]["code"] == "E100" and env["errors"][0]["field"] == "panel"
+    ok = srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL}, panel={"Lx": 300.0, "Ly": 16.1})
+    assert ok["data"]["panel"] == {"Lx": 300.0, "Ly": 16.1} and ok["data"]["panel_resolution"]["source"] == "explicit"

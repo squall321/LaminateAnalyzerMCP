@@ -6399,6 +6399,16 @@ def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=N
                                       detail='load_axis 는 "L1"|"L2" 여야 합니다 — 압축 하중이 '
                                              '외곽의 어느 변을 따라 걸리나')],
                          warnings=[], payload={}, include_debug=include_debug, t0=t0)
+    # 실제 치수를 준 사용자는 그 치수로 풀었다고 믿는다 — 키가 틀리면 말없이 버리고 등가 정사각을
+    # 썼고, 0 · 음수는 그대로 받아 ready: true 였다(인자 감사). 받거나 거절한다
+    if panel is not None and not (isinstance(panel, dict)
+                                  and set(panel) in ({"Lx", "Ly"}, {"L1", "L2"})
+                                  and all(_num_ok(v) for v in panel.values())):
+        return ENV.build(data=None,
+                         errors=[item("E100", field="panel",
+                                      detail='panel 은 {"Lx", "Ly"} 또는 {"L1", "L2"} 양수 쌍이어야 '
+                                             '합니다(길이 단위) — 다른 키 · 0 · 음수는 받지 않는다')],
+                         warnings=[], payload={}, include_debug=include_debug, t0=t0)
     res = GI.build(stackup, materials=materials, angles=angles, panel=panel,
                    load_axis=load_axis)
     warn: list = []

@@ -463,7 +463,7 @@ _A_BR_STRESS = ("균열면을 여는 인장응력(응력 단위) — 주면 임�
                 "굽힘응력이나 recover_ply_stresses 의 그 ply σ 를 그대로 넣는다. "
                 "applied_stress 와 flaw 중 적어도 하나는 있어야 한다.")
 _A_BR_FLAW = (f'초기 결함 객체 {{{", ".join(_alts([k]) for k in PIPE.FLAW_KEYS)}}} — a 는 결함 '
-              f'크기(길이 단위), geometry 는 형상(기본 "edge_crack_infinite" — 유리 '
+              f'크기(길이 단위, 필수), geometry 는 형상(기본 "edge_crack_infinite" — 유리 '
               f'가장자리 결함), width·Y 는 유한폭·직접 지정용이다. 주면 임계 응력 σ_c 와 '
               f'여유를 낸다.')
 _A_BR_WEIBULL = ('Weibull 산포 객체 {"m", "sigma_0", "volume"?, "volume_0"?} — m 은 형상모수'
@@ -513,8 +513,8 @@ _A_CG_CYCLE = (f'균열 구간 객체 {{{", ".join(_alts([k]) for k in PIPE.CYCL
                f'아래로 잡아야 반복수가 뜻을 가진다(넘으면 경고한다).')
 _A_CG_R = ("응력비 R = σ_min/σ_max (−1 < R < 1) — growth.gamma 와 함께 주면 Walker 보정 "
            "ΔK_eq = ΔK/(1−R)^(1−γ) 를 낸다. 기본 0(영-인장)이다.")
-_A_CG_FRACTURE = ('파괴인성 객체 {"K_Ic": 양수} — 주면 불안정 파괴가 되는 임계 결함크기를 내고 '
-                  'cycle.a_final 이 그것을 넘으면 경고한다.')
+_A_CG_FRACTURE = ('파괴인성 객체 {"K_Ic": 양수} — cycle(a_initial)과 함께 주면 불안정 파괴가 되는 '
+                  '임계 결함크기를 내고 cycle.a_final 이 그것을 넘으면 경고한다.')
 _A_CG_ROUGH = ('파면 러프니스 객체 {"hurst", "sigma_0"?, "length_ratio"?} — **예측이 아니라 '
                '되읽기용 지표다.** 파면 거칠기→인성의 확립된 폐형해가 없어 측정한 Hurst 지수가 '
                '가리키는 지배 기구만 가늠한다. sigma_0·length_ratio 를 주면 자기아핀 척도 '

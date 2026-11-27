@@ -1,0 +1,98 @@
+# 인자 감사가 찾은 "틀린 입력을 말없이 건너뛰거나 터지던" 자리의 회귀 시험 — 고친 뒤에는 까닭과 함께 거절 · 경고한다
+from __future__ import annotations
+
+import pytest
+
+import app.mcp_server as srv
+
+T300 = {"type": "orthotropic_2d", "E1": 181000.0, "E2": 10300.0, "G12": 7170.0, "nu12": 0.28}
+ISO = {"type": "isotropic", "E": 70000.0, "nu": 0.33}
+GLASS = {"type": "isotropic", "E": 71000.0, "nu": 0.22}
+
+
+def _lam(mats, t=0.125):
+    return {"unit_system": "SI_mm", "laminae": [
+        {"material": dict(m), "angle_deg": a, "thickness": t} for m, a in mats]}
+
+
+def _codes(env, kind):
+    return [(i["code"], i.get("field")) for i in env[kind]]
+
+
+# ── 계면 균열 — 인성 · 멱법칙 · R-곡선 ─────────────────────────────────────────
+_IC = dict(interface=0, energy_release={"G_I": 0.1, "G_II": 0.1})
+
+
+@pytest.mark.parametrize("toughness,power_law", [
+    ({"G_Ic": 0.2, "G_IIc": 0.8, "eta": -2.0}, None),    # BK Gc 가 G_IIc 를 넘었다(여유 13)
+    ({"G_Ic": 0.2, "G_IIc": 0.8, "eta": "x"}, None),     # E501 이었다
+    ({"G_Ic": 0.2, "G_IIc": 0.8}, [1.0, 1.0]),            # 목록이면 E501 이었다
+    ({"G_Ic": 0.2, "G_IIc": 0.8}, {"alpha": -1.0}),
+])
+def test_interface_crack_skips_the_criterion_with_a_reason(toughness, power_law):
+    env = srv.assess_interface_crack(_lam([(T300, 0), (T300, 90)]), toughness=toughness,
+                                     power_law=power_law, **_IC)
+    assert env["errors"] == []
+    assert "criterion" not in env["data"]["mixed_mode"]
+    assert any(c == "W120" and f in ("toughness", "power_law") for c, f in _codes(env, "warnings"))
+
+
+def test_interface_crack_r_curve_with_a_bad_length_is_skipped_not_crashed():
+    env = srv.assess_interface_crack(_lam([(T300, 0), (T300, 90)]), toughness={"G_Ic": 0.2, "G_IIc": 0.8},
+                                     r_curve={"delta_G_bridging": 0.1, "bridging_length": 1.0,
+                                              "delta_a": "x"}, **_IC)
+    assert env["errors"] == [] and "r_curve" not in env["data"]
+    assert ("W120", "r_curve") in _codes(env, "warnings")
+
+
+# ── 균열성장 — fracture ───────────────────────────────────────────────────────
+_CG = dict(ply=0, delta_stress=100.0, growth={"C": 1e-11, "m": 3.0})
+
+
+@pytest.mark.parametrize("fracture,cycle", [
+    ({"KIc": 800.0}, {"a_initial": 0.5, "a_final": 5.0}),   # 오타 키
+    ({"K_Ic": -800.0}, {"a_initial": 0.5, "a_final": 5.0}),
+    ({"K_Ic": 800.0}, None),                                # cycle 이 없어 형상계수를 못 잰다
+])
+def test_crack_growth_says_why_there_is_no_critical_flaw(fracture, cycle):
+    env = srv.assess_crack_growth_rate(_lam([(ISO, 0)], t=2.0), fracture=fracture, cycle=cycle, **_CG)
+    assert env["errors"] == [] and "critical_flaw_size" not in env["data"]
+    assert any(c == "W120" and f.startswith("fracture") for c, f in _codes(env, "warnings"))
+
+
+# ── 취성 파괴 — flaw.a ────────────────────────────────────────────────────────
+@pytest.mark.parametrize("flaw", [{"a": -0.01}, {"a": "x"}, {"geometry": "edge_crack_infinite"}])
+def test_brittle_flaw_needs_a_positive_size(flaw):
+    env = srv.assess_brittle_fracture(_lam([(GLASS, 0)], t=0.1), ply=0, fracture={"K_Ic": 23.7}, flaw=flaw)
+    assert env["data"] is None and env["errors"][0]["code"] == "E100"
+    assert env["errors"][0]["field"].startswith("flaw")
+
+
+def test_brittle_points_to_a_tool_not_a_plan_section():
+    env = srv.assess_brittle_fracture(_lam([(T300, 0)]), ply=0, fracture={"K_Ic": 23.7}, applied_stress=10.0)
+    msg = env["errors"][0]["message"]
+    assert "assess_interface_crack" in msg and "§" not in msg
+
+
+# ── 크랙 차폐 — fracture 의 모르는 키 ─────────────────────────────────────────
+@pytest.mark.parametrize("fracture", [{"gamma_c": 0.01}, "x", [0.001]])
+def test_crack_shielding_refuses_unknown_fracture_keys(fracture):
+    stack = _lam([(ISO, 0), (GLASS, 0), (ISO, 0)], t=0.05)
+    env = srv.assess_crack_shielding(stack, target_ply=1, fracture=fracture)
+    assert env["data"] is None and env["errors"][0]["code"] == "E100"
+    assert env["errors"][0]["field"].startswith("fracture")
+
+
+# ── 층간 전단 — shear 의 모르는 키(오타면 의도한 Vy 가 0 이 된다) ──────────────
+def test_interlaminar_refuses_unknown_shear_keys():
+    env = srv.compute_interlaminar_stresses(_lam([(T300, 0), (T300, 90), (T300, 90), (T300, 0)]),
+                                            shear={"Vx": 10.0, "vy": 5.0})
+    assert env["data"] is None and env["errors"][0]["code"] == "E100" and env["errors"][0]["field"] == "shear"
+
+
+# ── 스펙트럼 — 블록의 loads_max ───────────────────────────────────────────────
+def test_spectrum_block_needs_loads_max():
+    fat = srv.get_reference_cases("fatigue_reversed_cycle")["input"]
+    env = srv.estimate_spectrum_life(fat["laminate"], blocks=[{"loads_min": fat["loads_min"], "cycles": 1000.0}])
+    assert env["data"] is None and env["errors"][0]["code"] == "E100"
+    assert env["errors"][0]["field"] == "blocks[0].loads_max"

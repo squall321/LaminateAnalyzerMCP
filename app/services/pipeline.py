@@ -911,6 +911,13 @@ def run_crack_assessment(payload, target_ply, fracture=None, include_debug: bool
                                                  detail=f"target_ply는 0..{n-1} 정수여야 합니다")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
+    # 모르는 키(오타)나 객체 아닌 값을 {} 로 보고 문턱 없이 답했다(인자 감사)
+    if fracture is not None and not (isinstance(fracture, dict) and set(fracture) <= set(FRACTURE_CRACK_KEYS)):
+        return ENV.build(data=None, errors=[item("E100", field="fracture",
+                                                 detail=f'fracture 는 {{{", ".join(FRACTURE_CRACK_KEYS)}}} '
+                                                        f'중의 키만 받습니다')],
+                         warnings=warnings, payload=payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
     fr = fracture if isinstance(fracture, dict) else {}
     for key in ("gamma_target", "gamma_interface", "gamma_next_layer", "applied_strain"):
         v = fr.get(key)
@@ -2106,7 +2113,8 @@ def run_interlaminar(payload, shear=None, detail: str = "auto",
                          unit_system=payload.get("unit_system") if isinstance(payload, dict) else None,
                          include_debug=include_debug, t0=t0)
     sh = shear if isinstance(shear, dict) else {}
-    if shear is not None and not isinstance(shear, dict):
+    if shear is not None and (not isinstance(shear, dict) or set(shear) - {"Vx", "Vy"}):
+        # 오타 키("vy")를 말없이 버리면 의도한 Vy 가 0 이 된다(인자 감사)
         return ENV.build(data=None, errors=[item("E100", field="shear",
                                                  detail='shear는 {"Vx": , "Vy": } (단위 폭당 횡전단력) 객체여야 합니다')],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
@@ -4774,6 +4782,12 @@ def run_load_spectrum(payload, blocks, delta_t=None, include_debug: bool = False
                                                             "만 허용합니다")],
                              warnings=warnings, payload=payload, unit_system=si.unit_system,
                              include_debug=include_debug, t0=t0)
+        if not isinstance(blk.get("loads_max"), dict):
+            return ENV.build(data=None, errors=[item("E100", field=f"blocks[{bi}].loads_max",
+                                                     detail="블록마다 loads_max(사이클 한끝 하중)가 "
+                                                            "필요합니다 — estimate_fatigue_life 와 같다")],
+                             warnings=warnings, payload=payload, unit_system=si.unit_system,
+                             include_debug=include_debug, t0=t0)
         if not _num_ok(blk.get("cycles")):
             return ENV.build(data=None, errors=[item("E100", field=f"blocks[{bi}].cycles",
                                                      detail="cycles는 유한한 양수여야 합니다")],
@@ -5663,6 +5677,9 @@ def run_brittle_fracture(payload, ply, fracture, applied_stress=None, flaw=None,
     elif flaw is not None and (not isinstance(flaw, dict) or set(flaw) - set(FLAW_KEYS)):
         err = item("E100", field="flaw",
                    detail=f'flaw 는 {{{", ".join(FLAW_KEYS)}}} 중의 키만 받습니다')
+    elif flaw is not None and not _num_ok(flaw.get("a")):
+        # 크기가 없거나 틀린 결함을 말없이 버리고 아무것도 내지 않았다(인자 감사)
+        err = item("E100", field="flaw.a", detail="flaw.a(결함 크기)는 유한한 양수여야 합니다(길이 단위)")
     elif applied_stress is None and flaw is None:
         err = item("E100", field="applied_stress",
                    detail="applied_stress 나 flaw 중 적어도 하나는 있어야 합니다 — "
@@ -5677,8 +5694,8 @@ def run_brittle_fracture(payload, ply, fracture, applied_stress=None, flaw=None,
             data=None,
             errors=[item("E100", field="ply",
                          detail=f"laminae[{ply}] 가 직교이방입니다 — 이 도구의 K 식은 등방 "
-                                f"가정입니다(유리·세라믹·수지). 섬유 복합재의 층내 파괴는 "
-                                f"§20.3 을 쓰세요")],
+                                f"가정입니다(유리·세라믹·수지). 섬유 복합재 층과 층간 균열은 "
+                                f"assess_interface_crack 을 쓰세요")],
             warnings=warnings, payload=payload, unit_system=si.unit_system,
             include_debug=include_debug, t0=t0)
 
@@ -6000,17 +6017,27 @@ def run_interface_crack(payload, interface, energy_release=None, toughness=None,
                 "G_total": (g_i + g_ii) * f["energy_area"], **(mix or {})}
         if isinstance(toughness, dict):
             extra = set(toughness) - set(TOUGH_KEYS)
-            if extra or not (_num_ok(toughness.get("G_Ic")) and _num_ok(toughness.get("G_IIc"))):
+            # 지수는 양수여야 한다 — 음수 eta 로 BK 인성이 G_IIc 를 넘었고, 글자 · 목록이면
+            # E501 로 터졌다(인자 감사). 다른 틀린 객체처럼 까닭을 알리고 판정을 건너뛴다
+            bad_pl = power_law is not None and not (
+                isinstance(power_law, dict) and not set(power_law) - set(POWER_LAW_KEYS)
+                and all(_num_ok(v) for v in power_law.values()))
+            if (extra or not (_num_ok(toughness.get("G_Ic")) and _num_ok(toughness.get("G_IIc")))
+                    or ("eta" in toughness and not _num_ok(toughness["eta"]))):
                 warn.append(item("W120", field="toughness",
                                  detail=f'toughness 는 {{{", ".join(TOUGH_KEYS)}}} 이고 '
-                                        f'G_Ic·G_IIc 가 양수여야 합니다 — 판정을 건너뛰었다'))
+                                        f'G_Ic·G_IIc·eta 가 양수여야 합니다 — 판정을 건너뛰었다'))
+            elif bad_pl:
+                warn.append(item("W120", field="power_law",
+                                 detail=f'power_law 는 {{{", ".join(POWER_LAW_KEYS)}}} 양수 객체여야 '
+                                        f'합니다 — 판정을 건너뛰었다'))
             else:
                 gic = float(toughness["G_Ic"]) * tosi["energy_area"]
                 giic = float(toughness["G_IIc"]) * tosi["energy_area"]
-                al = float((power_law or {}).get("alpha") or 1.0)
-                be = float((power_law or {}).get("beta") or 1.0)
+                al = float((power_law or {}).get("alpha", 1.0))
+                be = float((power_law or {}).get("beta", 1.0))
                 idx = IC.power_law_index(g_i, g_ii, gic, giic, al, be)
-                eta = float(toughness.get("eta") or 1.0)
+                eta = float(toughness.get("eta", 1.0))
                 g_mix = FE.benzeggagh_kenane(gic, giic,
                                              g_ii / (g_i + g_ii) if (g_i + g_ii) > 0 else 0.0,
                                              eta)
@@ -6044,18 +6071,22 @@ def run_interface_crack(payload, interface, energy_release=None, toughness=None,
     elif energy_release is not None:
         warn.append(item("W120", field="energy_release",
                          detail='energy_release 는 {"G_I", "G_II"} 객체여야 합니다 — '
-                                'assess_free_edge_delamination 의 G 를 넘기면 된다'))
+                                'assess_free_edge_delamination 의 총 G 는 거울상 계면이면 '
+                                '{"G_I": G, "G_II": 0} 으로 넣는다'))
 
     # ── R-곡선 (B등급 — 분리 보고) ──────────────────────────────────────────
     if isinstance(r_curve, dict):
         extra = set(r_curve) - set(RCURVE_KEYS)
-        need = all(_num_ok(r_curve.get(k)) for k in ("delta_G_bridging", "bridging_length"))
+        need = (all(_num_ok(r_curve.get(k)) for k in ("delta_G_bridging", "bridging_length"))
+                and ("delta_a" not in r_curve
+                     or (_num_ok(r_curve["delta_a"], positive=False) and r_curve["delta_a"] >= 0)))
         g_c0 = (float(toughness["G_Ic"]) * tosi["energy_area"]
                 if isinstance(toughness, dict) and _num_ok(toughness.get("G_Ic")) else None)
         if extra or not need:
             warn.append(item("W120", field="r_curve",
                              detail=f'r_curve 는 {{{", ".join(RCURVE_KEYS)}}} 이고 '
-                                    f'delta_G_bridging·bridging_length 가 양수여야 합니다'))
+                                    f'delta_G_bridging·bridging_length 가 양수, delta_a 가 0 이상이어야 '
+                                    f'합니다'))
         elif g_c0 is None:
             warn.append(item("W120", field="toughness.G_Ic",
                              detail="R-곡선은 개시 인성 toughness.G_Ic 가 있어야 올려 쌓는다"))
@@ -6275,7 +6306,17 @@ def run_crack_growth(payload, ply, delta_stress, growth=None, cycle=None,
                          detail='growth 는 {"C", "m", "delta_K_th"?, "gamma"?} 객체여야 합니다'))
 
     # ── 임계 결함에서 멈추는지 (K_Ic 교차 게이트) ──────────────────────────
-    if isinstance(fracture, dict) and _num_ok(fracture.get("K_Ic")) and a0 is not None:
+    # 틀린 fracture 나 cycle 없는 fracture 를 말없이 건너뛰지 않는다(인자 감사)
+    frac_ok = (isinstance(fracture, dict) and set(fracture) <= {"K_Ic"}
+               and _num_ok(fracture.get("K_Ic")))
+    if fracture is not None and not frac_ok:
+        warn.append(item("W120", field="fracture",
+                         detail='fracture 는 {"K_Ic": 양수} 객체여야 합니다 — 임계 결함크기를 건너뛰었다'))
+    elif frac_ok and a0 is None:
+        warn.append(item("W120", field="fracture",
+                         detail="임계 결함크기는 cycle(a_initial)과 함께 준다 — 형상계수를 그 결함에서 "
+                                "잰다. 건너뛰었다"))
+    if frac_ok and a0 is not None:
         kic = float(fracture["K_Ic"]) * tosi["stress_intensity"]
         a_c = (kic / (y_fac * (dsig / max(1.0 - r_ratio, 1e-30)))) ** 2 / math.pi
         data["critical_flaw_size"] = {

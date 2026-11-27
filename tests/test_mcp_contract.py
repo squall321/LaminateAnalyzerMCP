@@ -78,3 +78,53 @@ def test_descriptions_do_not_embed_gateway_prefixed_names():
 def test_tool_names_are_verb_object_without_an_app_prefix():
     assert all(name.count("_") >= 1 and name == name.lower() for name in TOOLS)
     assert not [n for n in TOOLS if n.startswith(("laminate_", "lam_"))]
+
+
+# ── C4 숫자 경계 ────────────────────────────────────────────────────────────
+# 경계가 없는 것은 부호 있는 물리량과 부호 있는 비뿐이다 — 서버가 유한하기만 하면 받는다
+_SIGNED = {"delta_T", "delta_C", "pressure", "applied_stress", "applied_shear", "load_ratio"}
+_BOUND_KEYS = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
+
+
+def _numeric(schema):
+    return [b for b in _branches(schema) if b.get("type") in ("number", "integer")]
+
+
+def test_numeric_arguments_advertise_bounds_except_signed_quantities():
+    unbounded = sorted({a for n, a, s in _args()
+                        if _numeric(s) and not any(_BOUND_KEYS & set(b) for b in _numeric(s))})
+    assert set(unbounded) == _SIGNED
+
+
+@pytest.mark.parametrize("tool,arg,inside,outside", [
+    ("run_progressive_failure", "discount", PIPE.DISCOUNT_MAX, 0.6),
+    ("compute_natural_frequencies", "n_modes", PIPE.MAX_FREQ_MODES, PIPE.MAX_FREQ_MODES + 1),
+])
+def test_advertised_bounds_are_the_servers_bounds(tool, arg, inside, outside):
+    """알린 경계 안의 끝값은 받고 바로 밖은 서버가 E100 으로 거른다 — 스키마와 서버가 같은 말을 한다."""
+    spec = TOOLS[tool].parameters["properties"][arg]
+    hi = _numeric(spec)[0].get("maximum")
+    assert hi == inside
+    case = srv.get_reference_cases("cross_ply_symmetric")["input"]
+    lam = case["laminate"]
+    if tool == "compute_natural_frequencies":
+        lam = {**lam, "laminae": [{**p, "material": {**p["material"], "rho": 1.6e-9}}
+                                  for p in lam["laminae"]]}
+        base = {"laminate": lam, "panel": {"Lx": 200.0, "Ly": 150.0}}
+    else:
+        base = {"laminate": srv.get_reference_cases("cross_ply_fpf")["input"]["laminate"],
+                "loads": {"N": [100.0, 0.0, 0.0]}}
+    ok = _call(tool, {**base, arg: inside})
+    bad = _call(tool, {**base, arg: outside})
+    assert ok["data"] is not None, ok["errors"]
+    assert bad["data"] is None and bad["errors"][0]["code"] == "E100"
+
+
+def test_corrected_descriptions_state_the_servers_range():
+    """설명이 서버와 달랐다 — discount '0~1'(서버 0 < η ≤ 0.5), 섬유 체적분율 '1 미만'(서버 1 이하)."""
+    props = TOOLS["run_progressive_failure"].parameters["properties"]
+    assert f"{PIPE.DISCOUNT_MAX:g} 이하" in props["discount"]["description"]
+    vf = TOOLS["derive_lamina_from_constituents"].parameters["properties"]["fiber_volume_fraction"]
+    assert "1 이하" in vf["description"]
+    n_modes = TOOLS["compute_natural_frequencies"].parameters["properties"]["n_modes"]
+    assert str(PIPE.MAX_FREQ_MODES) in n_modes["description"]

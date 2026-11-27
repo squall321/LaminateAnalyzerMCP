@@ -28,6 +28,8 @@ EDGE_CONDITIONS = ("movable", "immovable")    # von Karman 대처짐의 면내 �
 MICRO_MODELS = ("halpin_tsai", "chamis")      # 섬유+수지 → lamina 환산 모델
 MOISTURE_MODES = ("absorption", "desorption")
 JOINT_TYPES = ("double_lap", "single_lap")
+MAX_FREQ_MODES = 25        # compute_natural_frequencies 가 내는 모드 수의 상한
+DISCOUNT_MAX = 0.5         # 점진 파손 ply-discount 의 잔존 강성 비율 상한 — 받는 범위 (0, 0.5]
 ENVELOPE_PLANES = {"Nx-Ny": (0, 1, "N"), "Nx-Nxy": (0, 2, "N"), "Mx-My": (0, 1, "M")}
 
 _AXIS_DEF = {
@@ -1791,9 +1793,10 @@ def run_frequencies(payload, panel, n_modes: int = 5, boundary: str = "simply_su
                                                  detail="panel은 {\"Lx\": >0, \"Ly\": >0} 만 허용합니다 (길이 단위). 지원하지 않는 키가 있으면 조용히 무시하지 않고 실패시킵니다 — 경계조건은 boundary 인자로 주세요")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
-    if not isinstance(n_modes, int) or isinstance(n_modes, bool) or not (1 <= n_modes <= 25):
+    if (not isinstance(n_modes, int) or isinstance(n_modes, bool)
+            or not (1 <= n_modes <= MAX_FREQ_MODES)):
         return ENV.build(data=None, errors=[item("E100", field="n_modes",
-                                                 detail="n_modes는 1..25 정수여야 합니다")],
+                                                 detail=f"n_modes는 1..{MAX_FREQ_MODES} 정수여야 합니다")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
     missing_rho = [k for k, p_ in enumerate(si.plies) if p_.rho is None]
@@ -1892,9 +1895,11 @@ def run_progressive(payload, loads, discount: float = 0.1, delta_t=None,
     if load_err is not None:
         return ENV.build(data=None, errors=[load_err], warnings=warnings, payload=payload,
                          unit_system=si.unit_system, include_debug=include_debug, t0=t0)
-    if not isinstance(discount, (int, float)) or isinstance(discount, bool) or not (0.0 < discount <= 0.5):
+    if (not isinstance(discount, (int, float)) or isinstance(discount, bool)
+            or not (0.0 < discount <= DISCOUNT_MAX)):
         return ENV.build(data=None, errors=[item("E100", field="discount",
-                                                 detail="discount(강성 잔존율 η)는 (0, 0.5] 실수여야 합니다")],
+                                                 detail=f"discount(강성 잔존율 η)는 (0, {DISCOUNT_MAX:g}] "
+                                                        f"실수여야 합니다")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
     with_strength = [k for k, p_ in enumerate(si.plies) if p_.strength is not None]

@@ -182,3 +182,33 @@ def test_deterministic():
     b = srv.solve_prescribed_curvature(stack(), bend_radius=5.0)
     assert a["data"] == b["data"]
     assert a["metadata"]["payload_hash"] == b["metadata"]["payload_hash"]
+
+
+_AL2 = {"unit_system": "SI_mm", "laminae": [
+    {"material": {"type": "isotropic", "E": 70000.0, "nu": 0.33}, "angle_deg": 0.0, "thickness": 2.0}]}
+
+
+@pytest.mark.parametrize("kw", [{"kappa": [0.01, None, None], "width": "constrained"},
+                                {"kappa": [0.01, None, None], "bend_axis": "y"},
+                                {"epsilon0": [0.001, None, None], "width": "constrained"}])
+def test_width_and_bend_axis_need_bend_radius(kw):
+    """width · bend_axis 는 bend_radius 에만 걸린다 — kappa 로 주면 말없이 무시돼, constrained 를
+    준 사용자가 자유 폭 답(Mx 466.7 — 구속이면 523.7)을 받았다. 무엇을 바꿔 줘야 하는지와 함께 거절한다."""
+    ve = dict(PSA, viscoelastic={"E0": 0.894, "Einf": 0.05, "tau_s": 3600.0})
+    for tool in (srv.solve_prescribed_curvature, srv.solve_stress_relaxation):
+        lam, extra = _AL2, {}
+        if tool is srv.solve_stress_relaxation:
+            if "kappa" not in kw:
+                continue                            # 이완 도구는 곡률 지정이 필수다
+            lam, extra = stack(mats=(UTG, ve, PI)), {"times_s": [0.0]}
+        env = tool(lam, **kw, **extra)
+        assert env["data"] is None and env["errors"][0]["code"] == "E100", (tool.__name__, env["errors"])
+        assert "bend_radius" in env["errors"][0]["message"]
+
+
+def test_explicit_zero_loads_mean_no_loads():
+    """설명은 '생략하면 0' 이라는데 0 을 적어 주면 E100("N과 M이 모두 0") 이었다."""
+    a = srv.solve_prescribed_curvature(_AL2, bend_radius=100.0)
+    b = srv.solve_prescribed_curvature(_AL2, bend_radius=100.0,
+                                       loads={"N": [0.0, 0.0, 0.0], "M": [0.0, 0.0, 0.0]})
+    assert b["errors"] == [] and b["data"]["response"] == a["data"]["response"]

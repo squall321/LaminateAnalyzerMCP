@@ -314,7 +314,8 @@ _A_KAPPA = ("지정 곡률 [κx, κy, κxy] (1/길이) — 자유로 둘 성분�
 _A_BEND_RADIUS = "굽힘 반경(길이 단위, 양수) — κ = 1/R 로 bend_axis 축에 건다. kappa 와 동시에 쓸 수 없다."
 _A_BEND_AXIS = f"굽힘 축 — {_alts(PIPE.BEND_AXES)}. bend_radius 와 함께 쓴다."
 _A_WIDTH = (f"폭 구속 — {_alts(PIPE.WIDTH_MODES)}. free 는 M_y=0(자유 폭), constrained 는 "
-            f"κ_y=0(구속 폭)이고 **두 경우 답이 다르다** — 실제 지그가 어느 쪽인지 확인할 것.")
+            f"κ_y=0(구속 폭)이고 **두 경우 답이 다르다** — 실제 지그가 어느 쪽인지 확인할 것. "
+            f"bend_radius 와 함께만 쓴다(kappa 로 줄 때는 κ_y 를 0 · null 로 직접 적는다).")
 _A_EPSILON0 = "지정 중립면 변형률 [εx, εy, γxy] (무차원) — 자유로 둘 성분은 null 이다. 생략하면 전부 자유다."
 _A_PRESC_LOADS = ('자유 자유도에 걸 단위 폭당 하중 {"N": [...], "M": [...]} — 지정된 자유도의 '
                   '힘은 반력으로 풀리므로 여기 적지 않는다. 생략하면 0 이다.')

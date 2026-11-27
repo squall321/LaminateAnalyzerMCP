@@ -3540,6 +3540,16 @@ def _num_ok(v, positive=True):
             and math.isfinite(v) and (v > 0 if positive else True))
 
 
+def _bend_options_need_radius(bend_radius, bend_axis, width) -> dict | None:
+    """width · bend_axis 는 bend_radius 에만 걸린다 — kappa 로 곡률을 주면 말없이 무시되어,
+    constrained 를 준 사용자가 자유 폭 답을 받았다(인자 감사). 무엇을 바꿔 줄지와 함께 거절한다."""
+    if bend_radius is None and (width != "free" or bend_axis != "x"):
+        return item("E100", field="width/bend_axis",
+                    detail="width · bend_axis 는 bend_radius 와 함께만 쓴다. kappa 로 곡률을 줄 때는 "
+                           "κ_y(또는 κ_x)를 0(구속 폭) · null(자유 폭)로 직접 적는다")
+    return None
+
+
 def _vec3_ok(v) -> bool:
     """길이 3 리스트이고 성분이 유한한 숫자나 null(자유 성분)인가 — 곡률 · 면내변형 지정의 꼴."""
     return (isinstance(v, list) and len(v) == 3
@@ -4003,6 +4013,8 @@ def run_prescribed_curvature(payload, kappa=None, bend_radius=None, bend_axis: s
                    detail="kappa 와 bend_radius 를 동시에 줄 수 없습니다")
     elif bend_radius is not None and not (_num_ok(bend_radius)):
         err = item("E100", field="bend_radius", detail="bend_radius는 유한한 양수여야 합니다")
+    else:
+        err = _bend_options_need_radius(bend_radius, bend_axis, width)
     if err is not None:
         return ENV.build(data=None, errors=[err], warnings=warnings, payload=payload,
                          unit_system=si.unit_system, include_debug=include_debug, t0=t0)
@@ -4028,7 +4040,8 @@ def run_prescribed_curvature(payload, kappa=None, bend_radius=None, bend_axis: s
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
 
-    N_si, M_si, load_err = _loads_to_si(loads, si.unit_system) if loads is not None else (
+    # 자유 자유도의 힘 — 생략과 0 은 같은 뜻이다(0 을 적으면 "N과 M이 모두 0" 으로 거절했었다)
+    N_si, M_si, load_err = _loads_to_si(loads, si.unit_system) if not _no_loads(loads) else (
         np.zeros(3), np.zeros(3), None)
     if load_err is not None:
         return ENV.build(data=None, errors=[load_err], warnings=warnings, payload=payload,
@@ -5226,6 +5239,10 @@ def run_stress_relaxation(payload, times_s, kappa=None, bend_radius=None,
                                                  detail="width는 free|constrained, bend_axis는 x|y")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
+    bend_err = _bend_options_need_radius(bend_radius, bend_axis, width)
+    if bend_err is not None:
+        return ENV.build(data=None, errors=[bend_err], warnings=warnings, payload=payload,
+                         unit_system=si.unit_system, include_debug=include_debug, t0=t0)
     # 꼴이 틀린 epsilon0 를 버리고 답하면 지정했다고 믿게 된다 — 곡률 지정 도구처럼 거절한다
     if epsilon0 is not None and not _vec3_ok(epsilon0):
         return ENV.build(data=None, errors=[item("E100", field="epsilon0",

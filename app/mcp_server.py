@@ -248,9 +248,11 @@ _A_THICKNESS_REL = "두께 상대 섭동량(무차원, 예 0.01 = 1%) — 각 pl
 _A_MODULUS_REL = "탄성계수 상대 섭동량(무차원, 예 0.01 = 1%) — 각 ply 물성에 ±이 비율을 건다."
 _A_LAMINATES = (f"적층 정의 객체의 목록 — 각 항목은 laminate 와 같은 꼴이다. "
                 f"한 번에 최대 {config.MAX_BATCH} 개다.")
-_A_DELTA_C = ("흡습률 변화(무차원 질량비, 예 0.01 = 1%) — 주면 흡습 변형을 중첩한다. "
-              "전 ply 에 흡습팽창계수(beta1·beta2)가 필요하다. compute_moisture_uptake 의 "
-              "delta_C_for_thermal_tool 을 그대로 넣을 수 있다.")
+_A_DELTA_C = ("수분함량 변화 [%M](예 1.0 = 질량 1%) — 주면 흡습 변형 ε = β·Δc 를 중첩한다. 전 ply "
+              "에 흡습팽창계수(beta 또는 beta1·beta2, [1/%M])가 필요하다. **Δc 와 β 는 같은 수분 "
+              "단위여야 한다** — 서버는 곱하기만 하므로 질량비(0.01 = 1%)로 주면 β 도 1/질량비여야 "
+              "한다. compute_moisture_uptake 의 delta_C_for_thermal_tool 을 그대로 넣을 수 있다"
+              "(M_inf 와 같은 단위로 나온다).")
 _A_COMPONENTS = ('구성상 목록 [{"material": {...}, "volume_fraction": 0~1}, ...] — '
                  'volume_fraction 의 합이 1 이어야 한다. 1축이 스트라이프(트레이스) 방향이다.')
 _A_TARGET_PLY = "피보호층(취성 ply)의 0 기반 색인 — laminae 안의 자리다. 최하단이 0 이다."
@@ -296,8 +298,11 @@ _A_MICRO_MODEL = (f"환산 모델 — {_alts(PIPE.MICRO_MODELS)}. halpin_tsai �
                   f"chamis 는 쓰지 않는다. Voigt·Reuss 경계를 함께 내 답을 감싼다.")
 _A_XI_E2 = "Halpin–Tsai 의 E2 보정계수 ξ(양수) — 생략하면 모델 기본값이다. model=chamis 면 무시한다."
 _A_XI_G12 = "Halpin–Tsai 의 G12 보정계수 ξ(양수) — 생략하면 모델 기본값이다. model=chamis 면 무시한다."
-_A_DIFFUSION = ('확산 상수 객체 {"D", "M_inf"} — D 는 확산계수(SI 면 m²/s, SI_mm 면 mm²/s)이고 '
-                'M_inf 는 포화 흡습률(무차원 질량비)이다. 둘 다 재료·환경 실측값이어야 한다.')
+_A_DIFFUSION = ('확산 상수 객체 {"D", "M_inf"} 또는 {"D0", "Ed", "temperature_K", "M_inf"} — D 는 '
+                '확산계수(SI 면 m²/s, SI_mm 면 mm²/s), M_inf 는 포화 흡습률 [%M] 이다. M_inf 는 재료 '
+                'β 와 같은 수분 단위로 준다(결과의 delta_C_for_thermal_tool 이 그 단위로 나간다). '
+                'D0 · Ed · temperature_K 는 아레니우스 D = D0·exp(−Ed/RT) 의 선지수(D 의 단위) · '
+                '활성화 에너지 [J/mol] · 온도 [K] 다. 재료 · 환경 실측값이어야 한다.')
 _A_TIME_S = "경과 시간 [s] — 생략하면 특성시간만 낸다. 무차원 시간 τ = D·t/h² 하나가 전부를 지배한다."
 _A_MOISTURE_MODE = (f"방향 — {_alts(PIPE.MOISTURE_MODES)}. absorption 은 마른 판이 젖는 것, "
                     f"desorption 은 젖은 판을 말리는 것(베이크)이다. 두께방향 분포가 서로 여집합이다.")

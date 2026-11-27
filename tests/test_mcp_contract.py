@@ -231,3 +231,14 @@ def test_objects_advertised_as_closed_are_closed_on_the_server(tool, arg, argume
     env = _call(tool, arguments)
     assert env["data"] is None and env["errors"][0]["code"] == "E100", env["errors"]
     assert arg in env["errors"][0]["field"]
+
+
+# ── C2 단위 — 흡습은 β 와 같은 수분 단위다 ────────────────────────────────────
+def test_moisture_units_agree_across_the_descriptions():
+    """Δc 는 '무차원 질량비(0.01 = 1%)', β 는 '[1/%M] 에폭시 ~3e-3' 이라 적혀 있었다 — 둘을 따르면
+    서버가 곱하기만 하므로 흡습 변형이 100배 작게 나온다. 이제 같은 수분 단위를 요구한다."""
+    dc = TOOLS["compute_thermal_response"].parameters["properties"]["delta_C"]["description"]
+    assert "%M" in dc and "같은 수분" in dc
+    diff = TOOLS["compute_moisture_uptake"].parameters["properties"]["diffusion"]["description"]
+    assert "[%M]" in diff and "D0" in diff and "J/mol" in diff
+    assert "[1/%M]" in SC.IsotropicMaterial.model_fields["beta"].description

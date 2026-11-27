@@ -451,11 +451,13 @@ _REPORT_LABELS = {
     "ko": {"title": "적층 평가 리포트", "summary": "요약", "input": "입력 적층",
            "abd": "ABD 강성", "ns": "중립면", "idx": "평가 지표", "rec": "권고",
            "warn": "경고", "assume": "해석 가정", "ply": "ply", "angle": "각도",
-           "thick": "두께", "mat": "재료"},
+           "thick": "두께", "mat": "재료", "count": "개", "sym": "대칭 적층", "unsym": "비대칭 적층",
+           "zeta": "ζ(중립면, x)"},
     "en": {"title": "Laminate Evaluation Report", "summary": "Summary", "input": "Layup",
            "abd": "ABD Stiffness", "ns": "Neutral Surface", "idx": "Indices", "rec": "Recommendations",
            "warn": "Warnings", "assume": "Assumptions", "ply": "ply", "angle": "angle",
-           "thick": "thickness", "mat": "material"},
+           "thick": "thickness", "mat": "material", "count": "", "sym": "symmetric stack",
+           "unsym": "unsymmetric stack", "zeta": "ζ (neutral surface, x)"},
 }
 
 
@@ -486,11 +488,11 @@ def run_report(payload, criteria: dict | None = None, language: str = "ko",
 
     lines = [f"# {L['title']} — {s.get('name') or 'unnamed'}", ""]
     lines += [f"## {L['summary']}", "",
-              f"- {L['ply']}: {s['n_plies']}개, h = {s['total_thickness']:.6g} {u['thickness']}, "
-              f"{'대칭' if s['is_symmetric_stack'] else '비대칭'} 적층",
+              f"- {L['ply']}: {s['n_plies']}{L['count']}, h = {s['total_thickness']:.6g} {u['thickness']}, "
+              f"{L['sym'] if s['is_symmetric_stack'] else L['unsym']}",
               f"- coupling_ratio: {fmt(idx['coupling_ratio']['value'])} ({idx['coupling_ratio']['grade']})",
               f"- quasi_isotropy: {fmt(idx['quasi_isotropy_score']['value'])} ({idx['quasi_isotropy_score']['grade']})",
-              f"- ζ(중립면, x): {fmt(d['neutral_surface']['x']['zeta'])}", ""]
+              f"- {L['zeta']}: {fmt(d['neutral_surface']['x']['zeta'])}", ""]
     lines += [f"## {L['input']}", "", f"| # | {L['angle']} [deg] | {L['thick']} [{u['thickness']}] | {L['mat']} |",
               "|---|---|---|---|"]
     for i, p in enumerate(lam):

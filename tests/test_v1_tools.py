@@ -190,3 +190,13 @@ def test_sensitivity_relative_steps_stay_below_one(arg, value):
     spec = srv.mcp._tool_manager.get_tool("run_sensitivity_analysis").parameters["properties"][arg]
     assert spec.get("exclusiveMaximum") == 1 and spec.get("exclusiveMinimum") == 0
     assert srv.run_sensitivity_analysis(lam([0, 90]), **{arg: 0.99})["errors"] == []
+
+
+def test_english_report_summary_is_english_and_korean_report_is_unchanged():
+    """영어 리포트의 요약 두 줄("2개 … 비대칭 적층", "ζ(중립면, x)")이 한국어였다."""
+    import re
+    en = srv.generate_design_report(lam([0, 90]), language="en")["data"]["report_markdown"]
+    summary = en.split("## Summary")[1].split("##")[0]
+    assert not re.search("[가-힣]", summary), summary
+    ko = srv.generate_design_report(lam([0, 90]), language="ko")["data"]["report_markdown"]
+    assert "2개, h = 0.25 mm, 비대칭 적층" in ko and "ζ(중립면, x)" in ko

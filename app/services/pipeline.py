@@ -330,8 +330,15 @@ def run_sensitivity(payload, angle_delta_deg: float = 1.0, thickness_rel: float 
                          include_debug=include_debug, t0=t0)
     for name, v in (("angle_delta_deg", angle_delta_deg), ("thickness_rel", thickness_rel),
                     ("modulus_rel", modulus_rel)):
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
-            return ENV.build(data=None, errors=[item("E100", field=name, detail=f"{name}는 양수여야 합니다")],
+        if not _num_ok(v):
+            return ENV.build(data=None, errors=[item("E100", field=name, detail=f"{name}는 유한한 양수여야 합니다")],
+                             warnings=warnings, payload=payload, unit_system=si.unit_system,
+                             include_debug=include_debug, t0=t0)
+        # 상대 섭동이 1 이상이면 아래쪽이 0 · 음수 두께 · 계수다 — 그대로 계산해 냈었다(인자 감사)
+        if name != "angle_delta_deg" and v >= 1.0:
+            return ENV.build(data=None, errors=[item("E100", field=name,
+                                                     detail=f"{name}는 1 미만이어야 합니다 — ±{v * 100:g}% "
+                                                            f"섭동의 아래쪽이 0 이하가 된다")],
                              warnings=warnings, payload=payload, unit_system=si.unit_system,
                              include_debug=include_debug, t0=t0)
 

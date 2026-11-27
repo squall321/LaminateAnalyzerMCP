@@ -179,3 +179,14 @@ def test_dominant_coupling_terms():
     assert {"B11", "B22"} <= {t["term"] for t in terms}  # 크로스플라이의 지배 항
     sym_terms = srv.evaluate_laminate(lam([0, 90, 90, 0]))["data"]["indices"]["dominant_coupling_terms"]["value"]
     assert sym_terms == []
+
+
+@pytest.mark.parametrize("arg", ["thickness_rel", "modulus_rel"])
+@pytest.mark.parametrize("value", [1.0, 1.5, float("inf")])
+def test_sensitivity_relative_steps_stay_below_one(arg, value):
+    """±150% 섭동의 아래쪽은 음수 두께 · 계수다 — 그대로 계산해 ok 로 냈다(D̂11 반차 1.16e6)."""
+    env = srv.run_sensitivity_analysis(lam([0, 90]), **{arg: value})
+    assert env["data"] is None and env["errors"][0]["code"] == "E100" and env["errors"][0]["field"] == arg
+    spec = srv.mcp._tool_manager.get_tool("run_sensitivity_analysis").parameters["properties"][arg]
+    assert spec.get("exclusiveMaximum") == 1 and spec.get("exclusiveMinimum") == 0
+    assert srv.run_sensitivity_analysis(lam([0, 90]), **{arg: 0.99})["errors"] == []

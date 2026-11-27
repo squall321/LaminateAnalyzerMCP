@@ -131,6 +131,7 @@ def _range(minimum=None, maximum=None, exclusive_minimum=None, exclusive_maximum
 
 
 _POSITIVE = _range(exclusive_minimum=0)
+_FRACTION = _range(exclusive_minimum=0, exclusive_maximum=1)   # 상대 섭동 — 1 이면 아래쪽이 0
 _PLY_INDEX = _range(minimum=0, maximum=config.MAX_PLIES - 1)        # 0 ≤ k < ply 수
 _INTERFACE_INDEX = _range(minimum=0, maximum=config.MAX_PLIES - 2)  # 0 ≤ k < ply 수 − 1
 _CORE_INDEX = _range(minimum=1, maximum=config.MAX_PLIES - 2)       # 안쪽 ply 만(0 < k < n − 1)
@@ -331,8 +332,8 @@ _A_LOADS_REQ = ('단위 폭당 하중 {"N": [Nx, Ny, Nxy], "M": [Mx, My, Mxy]} (
 _A_SCAN_PRINCIPAL = ("참이면 면내 주방향을 훑어 최대·최소 유효 강성 방향을 함께 낸다. "
                      "거짓이면 x·y 축 값만 낸다.")
 _A_ANGLE_DELTA = "적층각 섭동량 [deg] — 각 ply 를 ±이 값만큼 돌려 지표 민감도를 센다."
-_A_THICKNESS_REL = "두께 상대 섭동량(무차원, 예 0.01 = 1%) — 각 ply 두께에 ±이 비율을 건다."
-_A_MODULUS_REL = "탄성계수 상대 섭동량(무차원, 예 0.01 = 1%) — 각 ply 물성에 ±이 비율을 건다."
+_A_THICKNESS_REL = "두께 상대 섭동량(무차원, 0 초과 1 미만, 예 0.01 = 1%) — 각 ply 두께에 ±이 비율을 건다."
+_A_MODULUS_REL = "탄성계수 상대 섭동량(무차원, 0 초과 1 미만, 예 0.01 = 1%) — 각 ply 물성에 ±이 비율을 건다."
 _A_LAMINATES = (f"적층 정의 객체의 목록 — 각 항목은 laminate 와 같은 꼴이다. "
                 f"한 번에 최대 {config.MAX_BATCH} 개다.")
 _A_DELTA_C = ("수분함량 변화 [%M](예 1.0 = 질량 1%) — 주면 흡습 변형 ε = β·Δc 를 중첩한다. 전 ply "
@@ -710,8 +711,8 @@ def solve_load_response(
 def run_sensitivity_analysis(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     angle_delta_deg: Annotated[float, Field(description=_A_ANGLE_DELTA, json_schema_extra=_POSITIVE)] = 1.0,
-    thickness_rel: Annotated[float, Field(description=_A_THICKNESS_REL, json_schema_extra=_POSITIVE)] = 0.01,
-    modulus_rel: Annotated[float, Field(description=_A_MODULUS_REL, json_schema_extra=_POSITIVE)] = 0.01,
+    thickness_rel: Annotated[float, Field(description=_A_THICKNESS_REL, json_schema_extra=_FRACTION)] = 0.01,
+    modulus_rel: Annotated[float, Field(description=_A_MODULUS_REL, json_schema_extra=_FRACTION)] = 0.01,
 ) -> ENV.Envelope:
     """ply 마다 각도 · 두께 · 탄성계수를 ± 섭동해 D̂11 · coupling_ratio · ζ_x 의 민감도를 중앙차분으로 계산한다.
 

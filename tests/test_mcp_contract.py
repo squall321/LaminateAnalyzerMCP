@@ -334,6 +334,23 @@ def test_moisture_units_agree_across_the_descriptions():
     assert "[1/%M]" in SC.IsotropicMaterial.model_fields["beta"].description
 
 
+
+def test_argument_descriptions_name_tools_not_decision_numbers():
+    """§ 번호는 계획서의 것이라 모델이 따라갈 수 없다 — 갈 곳은 도구 이름으로 적는다."""
+    assert [f"{n}.{a}" for n, a, s in _args() if "§" in (s.get("description") or "")] == []
+
+
+def test_free_edge_toughness_description_matches_the_mode_handling():
+    """거울상 계면만 모드가 정해진다(순수 Mode I) — 나머지는 범위다. 'BK 로 푼다' 고 하면 과장이다."""
+    d = TOOLS["assess_free_edge_delamination"].parameters["properties"]["fracture"]["description"]
+    assert "거울상" in d and "범위" in d
+    fe = srv.get_reference_cases("free_edge_cross_ply")["input"]
+    env = srv.assess_free_edge_delamination(fe["laminate"], loads=fe["loads"],
+                                            fracture={"G_Ic": 0.2, "G_IIc": 0.6})
+    rows = env["data"]["interfaces"]
+    assert {r["mode_mix"]["basis"] for r in rows} == {"mirror_symmetry", "unknown"}
+    assert all("onset_strain_range" in r for r in rows if r["mode_mix"]["basis"] == "unknown")
+
 # ── C7 결과 꼴 — outputSchema 와 구조 결과 ──────────────────────────────────────
 def test_every_tool_publishes_an_output_schema_with_real_fields():
     for name, tool in TOOLS.items():

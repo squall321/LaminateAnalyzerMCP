@@ -1,6 +1,7 @@
 # LaminateAnalyzer MCP 서버 — FastMCP tool 등록과 guide 리소스 (계획서 §6.2, §6.6)
 from __future__ import annotations
 
+import inspect
 from itertools import product
 from typing import Annotated, Any, get_args
 
@@ -497,7 +498,12 @@ def _guarded(fn, payload, **kwargs) -> dict:
                          unit_system=payload.get("unit_system") if isinstance(payload, dict) else None)
 
 
-@mcp.tool(annotations=READ_ONLY)
+def _tool(fn):
+    """도구 등록 — docstring 의 들여쓰기를 걷어 설명으로 싣는다(3.12 는 docstring 을 그대로 둔다)."""
+    return mcp.tool(annotations=READ_ONLY, description=inspect.cleandoc(fn.__doc__))(fn)
+
+
+@_tool
 def analyze_laminate(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     include: Annotated[list[str] | None, Field(description=_A_INCLUDE,
@@ -507,113 +513,139 @@ def analyze_laminate(
     include_abd_6x6: Annotated[bool, Field(description=_A_INCLUDE_ABD_6X6)] = False,
     include_debug: Annotated[bool, Field(description=_A_INCLUDE_DEBUG)] = False,
 ) -> ENV.Envelope:
-    """적층 정의를 받아 검증→ABD→중립면→지표를 한 번에 계산한다 (권장 진입점).
+    """적층 정의 하나를 검증하고 ABD 강성 · 중립면 · 평가 지표 · 권고를 한 번에 계산한다 — 이 서버의 권장 진입점이다.
 
-    laminate: {unit_system: "SI"|"SI_mm", laminae: [{thickness, angle_deg, material}, ...]}.
-    laminae[0]이 최하단 ply. material은 {type:"isotropic", E, nu} 또는
-    {type:"orthotropic_2d", E1, E2, G12, nu12} (+선택 rho, name, source).
-    include로 부분 선택(["abd","neutral_axis","indices"]), 기본은 전부.
-    단계별로 따로 보려면 compute_abd_matrix / compute_neutral_axis / evaluate_laminate 사용.
+    처음이면 get_reference_cases 의 입력 예시를 그대로 넣어 본다. 한 단계만 필요하면 compute_abd_matrix ·
+    compute_neutral_axis · evaluate_laminate 를, 하중 응답은 solve_load_response, 층별 응력과 파손은
+    recover_ply_stresses, 후보 여럿은 batch_evaluate_laminates 를 쓴다. laminae[0] 이 최하단 ply 이고 각도는 +x → 섬유
+    1축 CCW 양수다.
+
+    응답 data 는 laminate_summary(ply 수 · 총두께 · 면밀도 · 대칭 여부), abd(A · B · D 와 정규화 Â · B̂ · D̂),
+    neutral_surface(x · y 방향), indices(커플링 · 이방성 · 준등방 점수 · 중립면 오프셋 · 조건수 등),
+    evaluation.recommendations 를 담는다. include 로 블록을 골라 줄일 수 있다. 응답의 warnings 와 assumptions 는 사용자에게
+    함께 전한다.
     """
     return _guarded(PIPE.run_analysis, laminate, include=include,
                     neutral_axis_mode=neutral_axis_mode,
                     include_abd_6x6=include_abd_6x6, include_debug=include_debug)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def validate_laminate_input(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
 ) -> ENV.Envelope:
-    """입력 검증만 수행한다(계산 없음). 대화형으로 입력을 구성하는 중간 단계에서 사용.
+    """적층 정의를 계산 없이 검증만 한다 — 입력을 대화로 짜는 중간 단계에 쓴다.
 
-    오류는 {code, message, field, suggestion} 목록으로 반환되며 suggestion만 따라도
-    재호출로 자가 복구가 가능하도록 작성되어 있다.
+    오류마다 code · name · message · field · suggestion 을 주고, suggestion 만 따라 고쳐 다시 불러도 통과하도록 쓰여 있다. 계산
+    도구들도 같은 검증을 먼저 거치므로, 바로 계산할 거라면 따로 부르지 말고 analyze_laminate 등을 곧장 부른다.
+
+    통과하면 응답 data 는 valid · n_plies · total_thickness_si_m(SI 로 환산한 총두께 [m]) · is_symmetric_stack 을
+    담는다. 단위 자릿수 의심(W110) 같은 경고도 함께 온다.
     """
     return _guarded(PIPE.run_validation, laminate)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def compute_abd_matrix(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     include_abd_6x6: Annotated[bool, Field(description=_A_INCLUDE_ABD_6X6)] = False,
 ) -> ENV.Envelope:
-    """ABD 강성 행렬만 계산한다. A[N/m|N/mm], B[N], D[N·m|N·mm] + 정규화 Â/B̂/D̂(Pa|MPa).
+    """ABD 강성 행렬만 계산한다 — A [N/m | N/mm] · B [N] · D [N·m | N·mm] 와 두께로 정규화한 Â · B̂ · D̂ [Pa | MPa].
 
-    정규화는 Â=A/h, B̂=√12·B/h², D̂=12D/h³ (합동변환 — 양정치성 보존, 두께 스케일 불변).
+    단위는 앞쪽이 unit_system = SI, 뒤쪽이 SI_mm 일 때다. 정규화는 Â = A/h, B̂ = √12·B/h², D̂ = 12·D/h³ 라 두께가 다른
+    적층끼리 비교할 수 있다. 중립면 · 지표까지 함께 필요하면 analyze_laminate 를 쓴다.
+
+    응답 data 는 laminate_summary 와 abd{A, B, D, A_hat, B_hat, D_hat}(각 3×3)를 담는다. include_abd_6x6 이면
+    6×6 한 덩어리도 함께 낸다.
     """
     return _guarded(PIPE.run_analysis, laminate, include=("abd",), include_abd_6x6=include_abd_6x6)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def compute_neutral_axis(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     mode: Annotated[str, Field(description=_A_MODE_NA,
                                 json_schema_extra=_enum(PIPE.NA_MODES))] = "clt_weighted",
 ) -> ENV.Envelope:
-    """중립면 위치를 계산한다. mode: clt_weighted(기본, x·y 각각 B11/A11·B22/A22) | beam_equivalent(E_x 가중 도심).
+    """중립면 위치만 계산한다 — x · y 방향을 따로, midplane 기준 · 최하단 기준 · 무차원 ζ = (z − z_bot)/h 세 표기로 함께 낸다.
 
-    출력은 midplane 기준·bottom 기준·무차원 ζ=(z-z_bot)/h 세 표기를 항상 병기한다.
-    대칭 적층이면 모든 정의에서 0(midplane). 정의별 가정은 응답의 axis_definition 참조.
+    mode 는 clt_weighted(기본 — x 는 B11/A11, y 는 B22/A22)와 beam_equivalent(E_x 가중 도심)다. 대칭 적층이면 어느 정의든
+    midplane(0)이다. ABD · 지표까지 함께 필요하면 analyze_laminate 를 쓴다.
+
+    응답 data 는 laminate_summary 와 neutral_surface{mode, x, y, axis_definition} 를 담는다. 정의별 가정은
+    axis_definition 에 있다.
     """
     return _guarded(PIPE.run_analysis, laminate, include=("neutral_axis",), neutral_axis_mode=mode)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def evaluate_laminate(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS))] = None,
 ) -> ENV.Envelope:
-    """평가 지표(커플링·이방성·준등방성·중립면 오프셋·조건수)와 등급, 권고를 반환한다.
+    """적층의 평가 지표(커플링 · 이방성 · 준등방 점수 · 중립면 오프셋 · 조건수)와 권고를 내고, criteria 를 주면 기준별 합격 여부를 판정한다.
 
-    criteria(선택)로 기준 대비 pass/fail 판정: 지원 키 =
-    max_coupling_ratio, min_quasi_isotropy_score, max_abs_ns_offset_ratio, max_condition_number.
+    설계 기준(예: 커플링 비 0.05 이하)이 정해져 있을 때 쓴다. 기준 없이 전부를 한 번에 보려면 analyze_laminate, 후보 여럿을 한꺼번에 거르려면
+    batch_evaluate_laminates 를 쓴다.
+
+    응답 data 는 laminate_summary, indices(coupling_ratio · quasi_isotropy_score · ns_offset_ratio ·
+    abd_condition_number 등), evaluation{recommendations, pass_fail} 을 담는다. pass_fail 은 criteria 를 줄
+    때만 온다.
     """
     return _guarded(PIPE.run_analysis, laminate, include=("indices",), criteria=criteria)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def solve_load_response(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ, json_schema_extra=_LOADS_NM)],
     scan_principal_direction: Annotated[bool, Field(description=_A_SCAN_PRINCIPAL)] = True,
 ) -> ENV.Envelope:
-    """단위 폭당 하중 N/M에 대한 응답 ε0·κ와 유효 공학 상수, V1 지표를 계산한다.
+    """단위 폭당 하중 N · M 에 대한 중립면 변형률 ε⁰ · 곡률 κ 와 유효 공학 상수를 선형 CLT 로 계산한다.
 
-    loads = {"N": [Nx, Ny, Nxy], "M": [Mx, My, Mxy]} — N은 SI: N/m | SI_mm: N/mm,
-    M은 두 단위계 모두 N (단위 폭당 모멘트). 생략된 벡터는 0.
-    반환: response(ε0, κ), effective_constants(막 Ex/Ey/Gxy/ν_xy, 굽힘 Ex_b/Ey_b),
-    v1_indices(membrane_bending_leakage, twist_under_bending, 주강성 방향 스캔, 비강성).
+    힘 제어의 선형 응답만 필요할 때 쓴다. 층별 응력 · 파손 판정은 recover_ply_stresses, 곡률이나 굽힘반경을 지정하는 변위 제어는
+    solve_prescribed_curvature, 재료 전단 비선형이 큰 [±45] 계열은 solve_nonlinear_shear_response 를 쓴다. 압축은 음수다.
+
+    응답 data 는 response{epsilon0, kappa}, effective_constants{membrane(Ex · Ey · Gxy · ν_xy),
+    bending}, v1_indices{membrane_bending_leakage, twist_under_bending,
+    in_plane_principal_direction} 를 담는다.
     """
     return _guarded(PIPE.run_load_response, laminate, loads=loads,
                     scan_principal_direction=scan_principal_direction)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def run_sensitivity_analysis(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     angle_delta_deg: Annotated[float, Field(description=_A_ANGLE_DELTA, json_schema_extra=_POSITIVE)] = 1.0,
     thickness_rel: Annotated[float, Field(description=_A_THICKNESS_REL, json_schema_extra=_POSITIVE)] = 0.01,
     modulus_rel: Annotated[float, Field(description=_A_MODULUS_REL, json_schema_extra=_POSITIVE)] = 0.01,
 ) -> ENV.Envelope:
-    """ply별 각도/두께/탄성계수 섭동에 대한 D̂11·coupling_ratio·ζ_x의 민감도(중앙차분).
+    """ply 마다 각도 · 두께 · 탄성계수를 ± 섭동해 D̂11 · coupling_ratio · ζ_x 의 민감도를 중앙차분으로 계산한다.
 
-    제조 공차 강건성 판단용. 결정론적이며 에이전트가 2×3×n_plies회 반복 호출할 것을 1회로 줄인다.
-    ply 수가 많으면 계산 시간 예산(10s) 초과 시 E500을 반환한다.
+    제조 공차에 대한 강건성을 볼 때 쓴다 — 2 × 3 × ply 수 번의 반복 호출을 한 번으로 줄인다. 섭동 크기는 angle_delta_deg ·
+    thickness_rel · modulus_rel 로 정한다. 후보 적층 여럿을 비교하는 것은 batch_evaluate_laminates 가 한다.
+
+    응답 data 는 base(기준값), rows(ply × 섭동 종류별 민감도), note 를 담는다. 계산 시간 예산(10 s)을 넘으면 E500 이다 — ply 수를 줄여
+    다시 부른다.
     """
     return _guarded(PIPE.run_sensitivity, laminate, angle_delta_deg=angle_delta_deg,
                     thickness_rel=thickness_rel, modulus_rel=modulus_rel)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def batch_evaluate_laminates(
     laminates: Annotated[list[dict], Field(description=_A_LAMINATES, json_schema_extra=_laminates_schema)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS))] = None,
 ) -> ENV.Envelope:
-    """최대 32개 적층안을 일괄 평가해 케이스당 핵심 지표 요약을 반환한다.
+    """적층안 여러 개(한 번에 최대 32개)를 일괄 평가해 케이스마다 핵심 지표 요약을 낸다.
 
-    에이전트 주도 설계 탐색 루프(후보 생성 → 일괄 평가 → 선별)의 가속용.
-    criteria를 주면 케이스별 pass_all이 함께 반환된다. 상세가 필요한 후보만
-    analyze_laminate로 재조회할 것.
+    설계 탐색 루프(후보 생성 → 일괄 평가 → 선별)에 쓴다. 한 케이스가 오류여도 나머지는 계산하고, 상세가 필요한 후보만 analyze_laminate 로 다시 부른다.
+    32개를 넘기면 거절하니 나눠서 부른다.
+
+    응답 data 는 results[](index · name · status · error_codes · warning_codes · coupling_ratio ·
+    quasi_isotropy_score · ns_offset_ratio · is_symmetric_stack, criteria 를 주면 pass_all)와 n_total ·
+    n_ok · n_error 를 담는다.
     """
     try:
         return PIPE.run_batch(laminates, criteria=criteria)
@@ -622,48 +654,58 @@ def batch_evaluate_laminates(
                          warnings=[], payload={"laminates": laminates if isinstance(laminates, list) else []})
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def generate_design_report(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS))] = None,
     language: Annotated[str, Field(description=_A_LANGUAGE,
                                     json_schema_extra=_enum(PIPE.REPORT_LANGUAGES))] = "ko",
 ) -> ENV.Envelope:
-    """사람용 Markdown 리포트(report_markdown)와 LLM용 요약(summary)을 생성한다.
+    """사람이 읽을 Markdown 설계 리포트와 LLM 용 요약을 만든다.
 
-    language: "ko"(기본) | "en". 리포트에는 입력·ABD·중립면·지표·권고·경고·가정이
-    payload_hash와 함께 담겨 재현 가능한 보고 자료가 된다.
+    분석을 마치고 보고 자료가 필요할 때 쓴다 — analyze_laminate · evaluate_laminate 의 내용을 사람이 읽을 글로 묶는다. 리포트에는 입력 ·
+    ABD · 중립면 · 지표 · 권고 · 경고 · 가정이 payload_hash 와 함께 담겨 같은 입력으로 다시 만들 수 있다. language 는 "ko"(기본) |
+    "en" 이고 숫자는 같다.
+
+    응답 data 는 report_markdown(문자열)과 summary{name, n_plies, is_symmetric_stack, coupling_ratio,
+    quasi_isotropy_score, zeta_x, recommendations} 를 담는다.
     """
     return _guarded(PIPE.run_report, laminate, criteria=criteria, language=language)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def compute_thermal_response(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
     panel: Annotated[dict | None, Field(description=_A_PANEL, json_schema_extra=_PANEL_LXLY)] = None,
     delta_C: Annotated[float | None, Field(description=_A_DELTA_C)] = None,
 ) -> ENV.Envelope:
-    """온도(ΔT)·흡습(ΔC) 자유변형 — 유효 CTE/CME, 곡률, ply 잔류응력, (panel 주면) 판 휨.
+    """온도 변화 ΔT · 수분 변화 ΔC 에 의한 자유 변형을 계산한다 — 유효 CTE · 곡률 · ply 잔류응력, panel 을 주면 판 휨과 구속 좌굴까지.
 
-    delta_T [K] 해석엔 ply별 alpha(또는 alpha1/2), delta_C [%M] 해석엔 beta(또는 beta1/2) 필요
-    (없으면 E203). 둘 중 최소 하나. delta_T = T_현재 − T_무응력기준 (리플로우 +, 경화 냉각 −),
-    delta_C = 수분함량 변화 [%M]. panel = {"Lx","Ly"} → warpage.range(coplanarity).
-    동박층처럼 혼합층은 먼저 homogenize_layer로 등가 물성을 만들어 넣을 것.
+    리플로우 · 경화 냉각 · 흡습 휨에 쓴다. ΔT = T_현재 − T_무응력기준(경화 냉각은 음수)이다. 동박층 같은 혼합층은 먼저 homogenize_layer(방향이
+    있으면 homogenize_patterned_layer)로 등가 물성을 만들어 넣는다. 시간에 따른 흡습량은 compute_moisture_uptake 가 준다. 휨이
+    두께의 30% 를 넘으면 선형 해를 그대로 쓰지 말고 compute_bistable_shapes · compute_large_deflection 으로 확인한다(W130
+    으로도 알린다).
+
+    응답 data 는 response(ε⁰ · κ · kappa_per_K), effective_cte, residual_stress(per_ply · max_abs),
+    thermal_loads 를, panel 을 주면 warpage(range = 동일 평면도, w_over_thickness)와 restrained_buckling(면내 구속
+    시 좌굴)도 담는다. delta_T 와 delta_C 중 적어도 하나가 필요하고, 해당 ply 에 alpha · beta 가 없으면 E203 이다.
     """
     return _guarded(PIPE.run_thermal, laminate, delta_t=delta_T, panel=panel, delta_c=delta_C)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def homogenize_layer(
     components: Annotated[list[dict], Field(description=_A_COMPONENTS)],
 ) -> ENV.Envelope:
-    """혼합층(예: 동박률 있는 PCB 동박층)의 면내 등가 물성 — Voigt 병렬 균질화.
+    """방향 없는 혼합층(예: 동박률이 있는 PCB 동박층)의 면내 등가 물성을 등방 Voigt 병렬 혼합으로 만든다.
 
-    components = [{"material": {"type":"isotropic","E":..,"nu":..,"alpha":..,"rho":..},
-                   "volume_fraction": f}, ...] (Σf = 1).
-    동박률 70% 동박층 = [{Cu, f:0.7}, {수지, f:0.3}]. 반환 material을 laminae에 그대로 사용.
-    단위계 무관 — 출력 단위는 입력과 동일. E=Σf·E, α=Σf·E·α/Σf·E (힘 평형 가중).
+    트레이스처럼 방향이 있는 패턴층은 homogenize_patterned_layer(직교이방), 섬유와 수지로 된 lamina 는
+    derive_lamina_from_constituents 를 쓴다. E = Σf·E, α = Σ(f·E·α)/Σ(f·E)(힘 평형 가중)다. 단위계에 무관하다 — 출력
+    단위는 입력과 같다.
+
+    응답 data 는 material(등방 {type, E, nu, alpha, rho} — laminae[].material 에 그대로 넣는다)과 model ·
+    definition · note · scope 를 담는다.
     """
     try:
         return PIPE.run_homogenize(components)
@@ -672,24 +714,28 @@ def homogenize_layer(
                          warnings=[], payload={"components": components if isinstance(components, list) else []})
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def assess_crack_shielding(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     target_ply: Annotated[int, Field(description=_A_TARGET_PLY, json_schema_extra=_PLY_INDEX)],
     fracture: Annotated[dict | None, Field(description=_A_FRACTURE_CRACK, json_schema_extra=_keys(PIPE.FRACTURE_CRACK_KEYS))] = None,
 ) -> ENV.Envelope:
-    """피보호층(취성 target ply)의 크랙 발생 문턱과 이웃 보호층의 개구 차폐를 평가한다.
+    """얇은 취성 피보호층(target_ply)의 터널 크랙 발생 문턱과 이웃 보호층의 차폐 · 계면 편향 경향을 폐형해로 평가한다.
 
-    문헌 폐형해 기반: 터널크랙 G_ss=πσ²h/(4Ē), 임계 σ_c=√(4ĒΓ/πh)(박층 유리),
-    Dundurs α(이웃 강성차 → 차폐/증폭 경향), He-Hutchinson 1/4 법칙(계면 편향 저지),
-    shear-lag 전달길이, 보호층 점탄성 이완 시 차폐 저하(ℓ 성장 √(E0/E∞)).
-    fracture(선택) = {"applied_strain":, "gamma_target":, "gamma_interface":, "gamma_next_layer":}
-    (Γ 단위 SI: J/m², SI_mm: N/mm). 보호층 이완은 material.viscoelastic {E0,Einf,tau_s}로.
+    유리 같은 취성층이 굽힘 · 인장에서 갈라지는지 볼 때 쓴다. 적용 변형률은 손으로 계산하지 말고 solve_prescribed_curvature 의
+    surface_strain 을 fracture.applied_strain 에 넣는다. 결함 크기 기준의 취성 파괴는 assess_brittle_fracture, 균열선단
+    장은 assess_crack_tip_field 를 쓴다.
+
+    쓰는 식은 터널크랙 G_ss = πσ²h/(4Ē), 임계 σ_c = √(4ĒΓ/(πh)), Dundurs α(이웃 강성차 → 차폐 · 증폭), He–Hutchinson
+    1/4 법칙(계면 편향), shear-lag 전달길이, 보호층 점탄성 이완(material.viscoelastic)에 따른 차폐 저하다.
+
+    응답 data 는 target, neighbors[](이웃별 Dundurs α · β, 차폐 경향, 전달길이), crack_driving(σ · G_ss · 개구)을
+    담는다. fracture 의 Γ 값을 주면 임계값과 여유도 낸다.
     """
     return _guarded(PIPE.run_crack_assessment, laminate, target_ply=target_ply, fracture=fracture)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def recover_ply_stresses(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict | None, Field(description=_A_LOADS, json_schema_extra=_LOADS_NM)] = None,
@@ -698,38 +744,42 @@ def recover_ply_stresses(
                                   json_schema_extra=_enum(PIPE.DETAIL_MODES))] = "auto",
     panel: Annotated[dict | None, Field(description=_A_PANEL, json_schema_extra=_PANEL_LXLY)] = None,
 ) -> ENV.Envelope:
-    """층별 응력 복원 + (강도 있으면) 파손 판정 — first-ply-failure와 여유율까지.
+    """ply 마다 응력을 복원하고, 강도가 있으면 Tsai-Wu 강도비로 first-ply-failure 를 판정한다.
 
-    loads = {"N":[Nx,Ny,Nxy], "M":[Mx,My,Mxy]} (단위 폭당), delta_T [K]를 주면 열하중 중첩
-    (전 ply CTE 필요). 각 ply의 bottom/mid/top에서 적층판축 σ_xyz와 재료축 σ1/σ2/τ12 반환.
-    material.strength {Xt,Xc,Yt,Yc,S}(압축 양수 관례)가 있는 ply는 Tsai-Wu 강도비 R
-    (하중 R배에서 파손 — R>1 안전)과 Max Stress 지배 모드(섬유/횡/전단)를 함께 반환.
-    first_ply_failure = 전 ply 최소 R. 강도는 materialtwin property registry에서 조달 가능.
-    detail: "auto"(기본 — 32ply 초과 시 임계 상위 10개만+truncation note) | "full" | "summary".
-    **압축 하중이면 panel={"Lx","Ly"} 를 함께 주라.** 얇은 판은 강도 여유가 충분해도 좌굴이
-    먼저 온다 — 실측으로 [0/90]s 0.5mm 에 Nx=−60 N/mm 일 때 강도 R=7.07("7배 여유")인데
-    같은 판의 좌굴 여유는 0.017 이었다(410배 모순). panel 을 주면 governing_mode 로
-    강도·좌굴 여유를 같은 척도로 정렬해 지배 모드를 알려준다. 없으면 W130 으로 경고만 한다.
+    하중(N · M, 선택 ΔT) 아래 어느 ply 가 먼저 파손되는지 볼 때 쓴다. 각 ply 의 bottom · mid · top 에서 적층판축 σx · σy · τxy 와
+    재료축 σ1 · σ2 · τ12 를 낸다. material.strength{Xt, Xc, Yt, Yc, S}(압축 양수 관례)가 있는 ply 는 강도비 R(하중 R 배에서
+    파손 — R > 1 이면 안전)과 Max Stress 지배 모드(섬유 · 횡 · 전단)를 함께 낸다. 한계하중은 run_progressive_failure, 방향별 최약은
+    compute_failure_envelope, 자유 가장자리 박리는 assess_free_edge_delamination 을 쓴다.
+
+    **압축 하중이면 panel 을 함께 준다** — 얇은 판은 강도 여유가 커도 좌굴이 먼저 온다. panel 이 있으면 governing_mode 가 강도 R 과 좌굴
+    N_cr/|Nx| 를 같은 배수 척도로 정렬해 지배 모드를 알려 주고, 없으면 W130 으로 경고만 한다.
+
+    응답 data 는 load_state, plies[], first_ply_failure{ply, location, tsai_wu_R, governing_mode,
+    fails_at_current_load}, (panel) governing_mode 를 담는다. ply 가 32 장을 넘으면 detail="auto" 가 임계 상위 10
+    개만 내고 truncation 을 붙인다.
     """
     return _guarded(PIPE.run_ply_stresses, laminate, loads=loads, delta_t=delta_T,
                     detail=detail, panel=panel)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def check_design_rules(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     contiguity_limit: Annotated[int, Field(description=_A_CONTIGUITY_LIMIT, json_schema_extra=_range(minimum=1))] = 4,
 ) -> ENV.Envelope:
-    """적층 설계 규칙 검사 — 업계 관례(대칭/밸런스/10%/인접각/연속/외층 보호)를 판정한다.
+    """업계 적층 설계 관례(대칭 · 밸런스 · 10% · 연속 · 인접각 · 외층 보호 등)를 판정한다 — 물성은 필요 없다.
 
-    각 규칙은 {rule, severity(hard|guideline|info), pass, found, why_it_matters, fix_hint}로
-    반환되어, 위반 사실뿐 아니라 물리적 이유와 수정 방향까지 설명 가능하다. 물성 데이터 불필요.
-    적층안 아이디어를 낼 때 analyze_laminate와 함께 첫 검토 단계로 사용할 것.
+    적층안을 처음 낼 때 analyze_laminate 와 함께 첫 검토로 쓴다. 규칙마다 위반 여부뿐 아니라 물리적 이유와 고치는 방향을 준다. contiguity_limit
+    은 같은 각도가 연달아 허용되는 장수다.
+
+    응답 data 는 rules[]{rule, severity(hard | guideline | info), pass, found, why_it_matters,
+    fix_hint} 와 summary{n_pass, n_fail, hard_fails} 를 담는다. 규칙은 symmetry · balance · ten_percent ·
+    contiguity · adjacent_angle · outer_protection · single_ply_angle_group 이다.
     """
     return _guarded(PIPE.run_design_rules, laminate, contiguity_limit=contiguity_limit)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def compute_buckling(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ, json_schema_extra=_PANEL_LXLY)],
@@ -739,44 +789,31 @@ def compute_buckling(
                                     json_schema_extra=_enum(_BOUNDARY_VALUES))] = "simply_supported",
     loads: Annotated[dict | None, Field(description=_A_RITZ_LOADS, json_schema_extra=_keys(PIPE.RITZ_LOAD_KEYS, closed=True))] = None,
 ) -> ENV.Envelope:
-    """직교이방 판의 좌굴 임계하중 N_cr.
+    """직교이방 판의 좌굴 임계하중을 계산한다 — 2축 압축은 폐형해 · 1항 Ritz 로, 전단이 낀 조합하중은 다항 Ritz 로 푼다.
 
-    panel = {"Lx","Ly"} (길이 단위 — 다른 키를 넣으면 E100). 2축 압축: load_ratio = Ny/Nx
-    (압축 양수), Nxy 미지원. applied_Nx(압축 크기)를 주면 margin.factor = N_cr/Nx.
-    **boundary**: "simply_supported"(기본, Navier 폐형해 m·n=1..10 스캔) | "clamped" |
-    **S·C 4글자 코드** — 앞 두 글자가 x 방향 두 변, 뒤 두 글자가 y 방향 두 변이다
-    (예: "CCSS" = x변 고정-고정, y변 단순-단순). SS/CC/CS(=SC) 조합 9종을 지원한다
-    (1항 경로는 'SC' 를 'CS' 로 접는다 — 압축만이고 D16=D26=0 이면 거울상이 같은 값이다).
-    실제 패널은 고정단에 가까운 경우가 많고 N_cr 이 2.5배 이상 달라진다 — 다만 1항 Ritz 는
-    **상계**라 비보수다. 등방 정사각 실측 오차 CCCC +6.6%, CSCC +11.2%, SSCC +1.1% (W130).
-    'SSSS' 값을 하한으로 함께 보면 참값을 감싼다 — **정확한 값은 `loads={"Nx":…}` 로 부르면
-    나온다**(같은 경계를 다항 기저로 푼다, §24·§25).
-    **자유변(F)은 거부한다** — 1항 Ritz 가 강체 모드를 놓쳐 6.4배 비보수가 된다(E100).
-    비대칭 적층은 축소강성 D*로 근사(W130), D16/D26 유의 시 경고(W130).
-    횡전단 유연성이 유의하면(R_s>0.02) corrected_N_cr(1차 FSDT 보정)을 함께 반환한다.
-    **전단·조합하중은 `loads={"Nx","Ny","Nxy"}`** — 다항 이중사인 Ritz 로 푼다(§22).
-    Nxy 는 m+p·n+q 가 둘 다 홀수인 모드들을 커플링시켜 **1항으로는 고유값이 아예 없다**.
-    이 경로는 D16/D26 도 근사하지 않고 담는다. 검증: 등방 정사각 k_s=9.3248(문헌 9.34),
-    순압축 k=4.000000(Navier 폐형해 일치), 상호작용 Nx/Nx_cr+(Nxy/Nxy_cr)²=1 을 0.07% 로 맞춤.
-    **Ritz 는 상계라 비보수다** — convergence.gap(두 격자 차이)과 converged 를 함께 읽을 것.
-    convergence 는 critical.multiplier 의 것이고 reversed_load_set·shear_sign_reversed 는 각자
-    convergence_gap 을 싣는다(1.0 = 거친 격자가 그 모드를 담지 못해 잴 수 없었다).
-    D16/D26 이 있으면 **전단 부호에 따라 임계값이 갈린다**(실측 최대 7.7배) — 부호를 모르면
-    governing_multiplier 를 쓴다. **경계는 S·C 16종을 모두 푼다** — 단순지지는 이중사인,
-    고정-고정은 cos 차(§24), 한쪽만 고정은 반홀수 조화(§25) 기저다. 이 경로는 네 글자를
-    x=0·x=Lx·y=0·y=Ly 순서로 읽고 **접지 않는다** — 응답의 boundary_edges 로 확인할 것.
-    순서가 값을 가르는 것은 **두 방향 모두 한쪽만 고정**인 코드다. CSCS(≡SCSC)와 CSSC(≡SCCS)는
-    전단이나 D16/D26 이 있으면 다른 판이고, 이 넷은 D16/D26 없이도 전단 부호에 따라 값이
-    갈린다. 한 방향만 한쪽 고정이면 뒤집어도 같은 판이다(CSSS≡SCSS, 180° 회전).
-    횡전단(FSDT)은 SSSS 에서 삼각 기저로(§23), 고정단이 낀 경계에서 다항 기저로(§26) 풀어
-    transverse_shear_fsdt 에 넣는다(exact: true — 보정이 1e-6 보다 작으면 강성비만 건다).
+    길이 둘이다. ① 기본 — 압축과 load_ratio = Ny/Nx(압축 양수)를 받는다. 단순지지 4변은 Navier 폐형해(m · n 스캔)이고, 고정단이 낀 경계는
+    1항 Ritz 라 **상계 — 비보수**다(W130). D16 · D26 은 무시하되 유의하면 W130, 비대칭 적층은 축소강성 D* 로 근사한다(W130).
+    applied_Nx 를 주면 margin 을 낸다(판정은 governing_factor).
+
+    ② loads={"Nx", "Ny", "Nxy"}(압축 양수 · 인장 음수) — 전단 · 조합하중과 D16 · D26 을 근사 없이 다항 Ritz 로 풀고 S · C 16종
+    경계를 모두 받는다. 단순지지가 아닌 경계에서 정확한 값이 필요하면 순압축이라도 이 길로 부른다. 이 길도 상계라 convergence.gap · converged 를 함께
+    읽는다. D16 · D26 이 있으면 전단 부호에 따라 임계값이 갈린다 — 부호를 모르면 governing_multiplier 를 쓴다.
+
+    boundary 는 "simply_supported" | "clamped" | S · C 네 글자다. ①은 앞 두 글자를 x 변 쌍, 뒤 두 글자를 y 변 쌍으로 읽고,
+    ②는 x=0 · x=Lx · y=0 · y=Ly 순서로 읽어 접지 않는다(응답의 boundary_edges 로 확인). **자유변(F)은 거부한다**(E100). 횡전단
+    변형을 반영한 FSDT 값을 transverse_shear_fsdt 에 함께 낸다 — 두꺼운 판 · 샌드위치는 그 값으로 판정한다.
+
+    응답 data 는 ①이면 N_cr · mode{m, n} · boundary_pairs · transverse_shear · margin, ②면
+    critical{multiplier, loads, mode}(배수가 1 보다 작으면 이미 좌굴이다) · reversed_load_set ·
+    shear_sign_reversed · governing_multiplier · convergence · boundary_edges 를 담는다. 좌굴 이후 거동은
+    compute_postbuckling, 목표 여유를 맞추는 두께는 solve_required_thickness_scale 을 쓴다.
     """
     return _guarded(PIPE.run_buckling, laminate, panel=panel, load_ratio=load_ratio,
                     boundary=boundary, loads=loads,
                     applied_Nx=applied_Nx)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def compute_natural_frequencies(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ, json_schema_extra=_PANEL_LXLY)],
@@ -784,59 +821,62 @@ def compute_natural_frequencies(
     boundary: Annotated[str, Field(description=_A_BOUNDARY,
                                     json_schema_extra=_enum(_BOUNDARY_VALUES))] = "simply_supported",
 ) -> ENV.Envelope:
-    """직교이방 판의 고유진동수 [Hz] (낮은 순 n_modes개).
+    """직교이방 판의 고유진동수 [Hz] 를 낮은 순으로 n_modes 개 계산한다.
 
-    전 ply에 밀도(rho)가 필요하다. panel = {"Lx","Ly"}. NVH·공진 회피 1차 판단용.
-    **boundary**: "simply_supported"(기본) | "clamped" | S·C 4글자 코드(예: "CCSS" —
-    앞 두 글자가 x변, 뒤 두 글자가 y변). 진동수는 정확도가 좋다 — 1항 근사가 수렴값보다
-    1~6차에서 +0.8% 안으로 높다(등방 정사각 CCCC 1차 비 1.8293 대 1.8230). 자유변(F)은 거부한다.
-    전 ply에 loss_factor(η)가 있으면 모달 감쇠(MSE법)와 Q factor를 함께 반환한다.
-    횡전단 유연성 R_s = π²D11/(A55a²)도 함께 계산 — 0.02 초과면 CLT가 비보수적이므로
-    W130과 1차 보정값(corrected_f1_hz)을 병기한다(두꺼운 판·샌드위치 판단 근거).
-    비대칭 D* 근사·D16/D26 유의성은 W130으로 경고.
+    NVH · 공진 회피의 1차 판단에 쓴다. 전 ply 에 밀도 rho 가 필요하다. boundary 는 compute_buckling 의 기본 길과 같은
+    코드("simply_supported" | "clamped" | S · C 네 글자 — 앞 두 글자 x 변 쌍, 뒤 두 글자 y 변 쌍)이고 **자유변(F)은 거부한다**.
+    고정단이 낀 경계는 보 고유함수 1항 Ritz 라 진동수를 약간 높게(상계) 준다.
+
+    전 ply 에 loss_factor(η)가 있으면 모달 감쇠(MSE 법)와 Q 를 함께 낸다. 횡전단 유연성 R_s = π²D11/(A55·a²) 와 1차 보정값
+    corrected_f1_hz 를 transverse_shear 에 내고, R_s 가 0.02 를 넘으면 CLT 가 비보수라 W130 으로 알린다. 비대칭 적층의 D* 근사와
+    D16 · D26 유의성도 W130 으로 알린다.
+
+    응답 data 는 modes[]{m, n, f_hz, …}, rho_areal, transverse_shear, applicability, scan_limit 을 담는다.
     """
     return _guarded(PIPE.run_frequencies, laminate, panel=panel, n_modes=n_modes,
                     boundary=boundary)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def run_progressive_failure(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ, json_schema_extra=_LOADS_NM)],
     discount: Annotated[float, Field(description=_A_DISCOUNT, json_schema_extra=_range(exclusive_minimum=0, maximum=PIPE.DISCOUNT_MAX))] = 0.1,
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
 ) -> ENV.Envelope:
-    """진행성 파손(ply discount) — FPF 이후 강성 저하를 반복해 한계하중까지 추적한다.
+    """진행성 파손(ply discount)을 추적한다 — first-ply-failure 뒤 파손 ply 의 강성을 깎아 가며 한계하중까지 반복한다.
 
-    loads = {"N":[...], "M":[...]} 하중 패턴. 반환: events(사건별 ply·모드·R),
-    first_ply_failure_R, **ultimate_R(하중 제어 용량 = 최대 지지 배수)**, last_ply_R,
-    사건별 유효 Ex 저하 곡선, 종료 사유. discount = 파손 ply 강성 잔존율 η (기본 0.1).
-    strength 없는 ply는 탄성 유지. FPF 상세(위치·양기준)는 recover_ply_stresses 사용.
+    하중 패턴 하나에서 첫 파손과 최종 지지 배수의 차이를 볼 때 쓴다. 첫 파손의 위치 · 상세는 recover_ply_stresses, 방향별 최약은
+    compute_failure_envelope 를 쓴다. strength 가 없는 ply 는 탄성으로 둔다. 한계하중은 discount(파손 ply 의 잔존 강성 비율)에
+    민감하다.
+
+    응답 data 는 events[](사건별 ply · 모드 · R), first_ply_failure_R, ultimate_R(하중 제어 용량 = 최대 지지 배수),
+    last_ply_R, ex_eff_after_events(사건별 유효 Ex), termination(종료 사유)을 담는다.
     """
     return _guarded(PIPE.run_progressive, laminate, loads=loads, discount=discount,
                     delta_t=delta_T)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def compute_interlaminar_stresses(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     shear: Annotated[dict, Field(description=_A_SHEAR_REQ, json_schema_extra=_keys(("Vx", "Vy")))],
     detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL,
                                   json_schema_extra=_enum(PIPE.DETAIL_MODES_AUTO_FULL))] = "auto",
 ) -> ENV.Envelope:
-    """층간 전단응력 τxz·τyz 분포와 ILSS 여유 — 박리(delamination) 위험 판단.
+    """횡전단력 Vx · Vy 에 의한 층간 전단응력 τxz · τyz 분포를 3D 평형식으로 복원하고 ILSS 대비 여유를 낸다.
 
-    shear = {"Vx": , "Vy": } 단위 폭당 횡전단력(굽힘 모멘트의 공간 구배 = 전단력;
-    SI: N/m, SI_mm: N/mm). CLT가 직접 주지 않는 τxz를 3D 평형식으로 사후 복원한다
-    (등방 단일층이면 τmax = 1.5V/h 포물선, 상하 자유표면 0).
-    material.ilss(층간 전단강도)가 있으면 계면별 margin = ILSS/|τ| (1 미만이면 박리 예상).
-    자유단 박리는 정성 순위(free_edge_risk_ranking)로만 제공 — 정량은 3D 해석 필요(W130).
-    detail: "auto"(기본 — 두꺼운 적층은 |τ| 상위 점만) | "full"(전 프로파일).
+    굽힘 모멘트가 위치에 따라 변하는(횡전단력이 있는) 부재의 박리 위험을 볼 때 쓴다. 등방 단일층이면 τmax = 1.5V/h 포물선이다. 순수 면내 하중의 자유 가장자리
+    박리는 assess_free_edge_delamination 이 본다 — 여기서는 정성 순위(free_edge_risk_ranking)만 준다(W130).
+
+    응답 data 는 tau_xz(Vy 가 있으면 tau_yz 도){applied_V, peak, profile, ilss_margins, critical_location} 와
+    free_edge_risk_ranking[] 을 담는다. material.ilss 가 있으면 계면별 margin = ILSS/|τ|(1 미만이면 박리 예상)다.
+    detail="auto" 는 두꺼운 적층에서 |τ| 상위 점만 낸다.
     """
     return _guarded(PIPE.run_interlaminar, laminate, shear=shear, detail=detail)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def estimate_fatigue_life(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads_max: Annotated[dict, Field(description=_A_LOADS_MAX, json_schema_extra=_LOADS_NM)],
@@ -845,44 +885,43 @@ def estimate_fatigue_life(
                                   json_schema_extra=_enum(PIPE.DETAIL_MODES_AUTO_FULL))] = "auto",
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
 ) -> ENV.Envelope:
-    """하중 사이클에 대한 ply별 피로 수명(반복 횟수) 추정.
+    """등진폭 하중 사이클 하나에 대한 ply 별 피로 수명(반복 횟수)을 추정한다.
 
-    loads_max/loads_min = {"N":[...], "M":[...]} (단위 폭당). loads_min 생략 시 0 → 영-인장(R=0).
-    완전반복은 loads_min에 부호 반대 하중을 준다(예: max N=[100,0,0], min N=[-100,0,0]).
-    두 인자의 순서는 결과에 영향을 주지 않는다(성분별로 정렬).
-    각 ply에 strength{Xt,Xc,Yt,Yc,S}와 fatigue{model_type:"log_linear"|"basquin", k|b} 필요.
-    재료축 성분(σ1/σ2/τ12)별 부호 보존 진폭·평균에 표준 Goodman + S-N을 적용하고, 최소 수명
-    성분이 governing_component로 보고된다. life_cycles = 임계 ply 수명(등진폭·비례하중 1차 근사).
-    strength/fatigue 없는 ply는 제외되며 W120으로 알린다(임계 ply가 빠지면 과대평가).
+    재료축 성분(σ1 · σ2 · τ12)마다 부호를 살린 진폭 · 평균에 표준 Goodman 과 S-N 을 적용하고, 수명이 가장 짧은 성분을 지배 성분으로 낸다. 각 ply
+    에 strength 와 fatigue{model_type: "log_linear" | "basquin", k | b} 가 필요하고 없는 ply 는 빼고 W120 으로
+    알린다(임계 ply 가 빠지면 수명을 과대평가한다). loads_min 을 생략하면 영-인장(R = 0)이고 완전반복은 부호 반대 하중이다.
+
+    블록이 여럿인 변진폭은 estimate_spectrum_life, 초기 결함에서 자라는 균열은 assess_crack_growth_rate 를 쓴다.
+
+    응답 data 는 life_cycles(임계 ply 수명 — 등진폭 · 비례하중 1차 근사), critical_ply{ply, governing_component,
+    sigma_amplitude, sigma_mean, cycles_to_failure, …}, plies[], tied_plies, cycle 을 담는다.
     """
     return _guarded(PIPE.run_fatigue, laminate, loads_max=loads_max, loads_min=loads_min,
                     detail=detail, delta_t=delta_T)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def compute_bistable_shapes(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ, json_schema_extra=_PANEL_LXLY)],
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
     delta_C: Annotated[float | None, Field(description=_A_DELTA_C)] = None,
 ) -> ENV.Envelope:
-    """비대칭 적층의 경화 후 실제 형상 — 쌍안정(원통 2개) 분기와 임계 판 크기.
+    """비대칭 적층이 경화 후 실제로 띠는 형상 — 안장 하나인지, 서로 거울상인 원통 둘(쌍안정)로 갈리는지 — 과 그 임계 판 크기를 계산한다.
 
-    선형 CLT(compute_thermal_response)는 판 크기와 무관하게 안장 하나만 준다. 실제로는
-    판이 임계 크기를 넘으면 안장이 불안정해지고 서로 거울상인 **원통 형상 두 개**로
-    분기한다(Hyer). 원통은 전개 가능면이라 막 에너지 벌점이 없고 안장은 L⁴ 벌점을
-    받는 것이 분기의 원인이다.
-    panel = {"Lx","Ly"} 필수 — 분기 자체가 판 크기에 의존한다. delta_T [K] 또는
-    delta_C [%M] 중 최소 하나(경화 냉각은 음수). ply별 alpha/beta 필요(없으면 E203).
-    반환: equilibria(각 정지점의 곡률·형상·안정성·에너지), bistable, critical_panel,
-    energy_barrier(스냅스루 장벽). 스냅 하중 자체는 계산하지 않는다.
-    한계: γxy⁰=0·κxy=0 이라 [±θ] 반대칭의 비틀림 형상은 표현하지 못한다(W130).
+    선형 CLT(compute_thermal_response)는 판 크기와 무관하게 안장 하나만 준다. 실제로는 판이 임계 크기를 넘으면 안장이 불안정해지고 원통 둘로
+    분기한다(Hyer) — 분기가 판 크기에 달려 있어 panel 이 필수다. delta_T 나 delta_C 중 적어도 하나가 필요하고(경화 냉각은 음수) 해당 ply 에
+    alpha · beta 가 없으면 E203 이다.
+
+    응답 data 는 equilibria[](정지점별 곡률 · 형상 · 안정성 · 에너지), stable_count, bistable, critical_panel,
+    energy_barrier(스냅스루 장벽), linear_reference(선형 해 대조)를 담는다. 스냅 하중은 계산하지 않는다. γxy⁰ = κxy = 0 가정이라
+    [±θ] 반대칭의 비틀림 형상은 담지 못한다(W130).
     """
     return _guarded(PIPE.run_bistable_shapes, laminate, delta_t=delta_T, panel=panel,
                     delta_c=delta_C)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def compute_large_deflection(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ, json_schema_extra=_PANEL_LXLY)],
@@ -890,92 +929,81 @@ def compute_large_deflection(
     edge_condition: Annotated[str, Field(description=_A_EDGE_CONDITION,
                                           json_schema_extra=_enum(PIPE.EDGE_CONDITIONS))] = "movable",
 ) -> ENV.Envelope:
-    """균일압력 하 판의 기하 비선형(von Karman) 대처짐 — 막 효과로 인한 강성 증가.
+    """균일 압력을 받는 판의 기하 비선형(von Kármán) 대처짐을 계산한다 — 처짐이 두께 수준을 넘으면 막 신장 때문에 선형 해보다 훨씬 덜 처진다.
 
-    선형 해는 w ∝ q 지만, w가 두께 수준을 넘으면 막 신장이 개입해 실제 처짐이 훨씬
-    작아진다. αW + βW³ = 16q/π² (SS 4변, 1항 Galerkin).
-    pressure 단위 = 탄성계수 단위(SI: Pa, SI_mm: MPa). 양수/음수 모두 가능.
-    edge_condition: "movable"(가장자리 면내 이동 자유, 평균 막력 0 — 기본·보수적) |
-    "immovable"(면내 구속, 평균 면내변형 0). 등방 정사각에서 β가 약 3.9배 차이나므로
-    두 극단을 모두 확인할 것.
-    반환: w_center(비선형), w_center_linear(비교), stiffening_ratio, membrane_dominant.
-    w/h < 0.3 이면 선형으로 충분하다고 W130으로 알린다.
+    처짐이 두께의 30% 를 넘을 때 쓴다(넘지 않으면 선형으로 충분하다고 W130 으로 알린다). 4변 단순지지 1항 Galerkin(αW + βW³ = 16q/π²)이다.
+    edge_condition 은 "movable"(면내 이동 자유 — 기본 · 보수적)과 "immovable"(면내 구속) 두 극단이고 강성이 크게 다르니 둘 다 확인한다.
+    압축 좌굴 이후는 compute_postbuckling 을 쓴다.
+
+    응답 data 는 w_center(비선형), w_center_linear(대조), w_over_thickness, stiffening_ratio,
+    membrane_dominant, applicability 를 담는다.
     """
     return _guarded(PIPE.run_large_deflection, laminate, panel=panel, pressure=pressure,
                     edge_condition=edge_condition)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def compute_postbuckling(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ, json_schema_extra=_PANEL_LXLY)],
     applied_Nx: Annotated[float, Field(description=_A_APPLIED_NX, json_schema_extra=_POSITIVE)],
     load_ratio: Annotated[float, Field(description=_A_LOAD_RATIO)] = 0.0,
 ) -> ENV.Envelope:
-    """좌굴 후 거동 — N > N_cr 에서도 판은 즉시 무너지지 않는다.
+    """좌굴 이후(N > N_cr) 거동을 계산한다 — 처짐 진폭 · 면내 접선강성 저하 · 유효폭.
 
-    compute_buckling은 N_cr까지만 답한다. 실제 박판은 좌굴 후에도 하중을 더 받으며,
-    면내 접선강성이 떨어지고 하중이 가장자리로 재분배된다.
-    applied_Nx = 가해진 압축 크기(양수, 단위 폭당), load_ratio = Ny/Nx.
-    반환: load_over_critical, amplitude(W)·amplitude_over_thickness, stiffness_ratio
-    (좌굴 후 면내 접선강성/좌굴 전 — 등방 정사각에서 정확히 0.5), effective_width_ratio
-    (b_eff/b = √(N_cr/N), von Karman 유효폭).
-    비재하 가장자리 면내 이동 자유 가정. W/h > 3 이면 1항 근사 범위를 벗어나 W130.
+    compute_buckling 은 N_cr 까지만 답한다. 박판은 좌굴 뒤에도 하중을 더 받으며 면내 강성이 떨어지고 하중이 가장자리로 재분배된다 — 그 크기를 볼 때
+    쓴다. applied_Nx 는 압축 크기(양수), load_ratio = Ny/Nx 다. 하중을 받지 않는 가장자리가 면내로 자유롭게 움직인다고 가정한다.
+
+    응답 data 는 N_cr, buckled, load_over_critical, amplitude · amplitude_over_thickness,
+    stiffness_ratio(좌굴 후/전 면내 접선강성 — 등방 정사각에서 0.5), effective_width_ratio(b_eff/b = √(N_cr/N))를 담는다.
+    W/h 가 3 을 넘으면 1항 근사 범위를 벗어나 W130 이다.
     """
     return _guarded(PIPE.run_postbuckling, laminate, panel=panel, applied_Nx=applied_Nx,
                     load_ratio=load_ratio)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def solve_nonlinear_shear_response(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ, json_schema_extra=_LOADS_NM)],
 ) -> ENV.Envelope:
-    """재료 면내 전단 비선형(Hahn–Tsai) 응답 — 전단 지배 적층이 선형보다 훨씬 무른 이유.
+    """재료 면내 전단 비선형(Hahn–Tsai, γ12 = τ12/G12 + S6666·τ12³)을 반영해 하중 응답을 푼다.
 
-    UD 복합재의 면내 전단은 기지 지배라 뚜렷이 비선형이다: γ12 = τ12/G12 + S6666·τ12³.
-    τ가 커질수록 할선 G가 떨어져 [±45] 인장처럼 전단 지배 적층은 선형 CLT가 강성을
-    크게 과대평가한다(예: [±45]s에 Nx=50 N/mm → Ex가 선형의 61%).
-    각 ply의 material.shear_nonlinear = {"S6666": ...} 필요 (단위 1/응력³ — SI: 1/Pa³,
-    SI_mm: 1/MPa³. CFRP는 1/MPa³ 기준 1e-8 자릿수). 없는 ply는 선형으로 두고 W120으로 알린다.
-    loads = {"N":[Nx,Ny,Nxy], "M":[Mx,My,Mxy]} (단위 폭당) — solve_load_response와 동일.
-    반환: response(비선형)와 linear_response(대조), softening(할선/선형 유효상수 비),
-    ply별 τ12·γ12·G12_secant, convergence(구성식 잔차).
-    주의: 3차식에는 강도 한계가 없어 파손 이후에도 답을 낸다. γ12 > 0.05 면 W130이 뜨며
-    recover_ply_stresses로 파손 판정을 반드시 병행할 것.
+    전단 지배 적층([±45] 계열)은 기지 지배 전단이 비선형으로 물러져 선형 CLT(solve_load_response)가 강성을 크게 과대평가한다 — 그 차이를 볼 때
+    쓴다. 각 ply 에 material.shear_nonlinear{S6666}(1/응력³)이 필요하고 없는 ply 는 선형으로 두고 W120 으로 알린다. 형상이 커서
+    생기는 기하 비선형은 compute_large_deflection · compute_postbuckling 이 본다.
+
+    응답 data 는 response(비선형)와 linear_response(대조), softening(할선/선형 유효상수 비), per_ply(τ12 · γ12 ·
+    G12_secant), convergence 를 담는다. 3차식에는 강도 한계가 없어 파손 이후에도 답을 낸다 — γ12 > 0.05 면 W130 이 뜨니
+    recover_ply_stresses 로 파손 판정을 함께 한다.
     """
     return _guarded(PIPE.run_nonlinear_shear, laminate, loads=loads)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def assess_free_edge_delamination(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ, json_schema_extra=_LOADS_NM)],
     fracture: Annotated[dict | None, Field(description=_A_FRACTURE_EDGE, json_schema_extra=_keys(PIPE.FRACTURE_EDGE_KEYS, closed=True))] = None,
 ) -> ENV.Envelope:
-    """자유 가장자리 박리 — 면내 강도로는 안전한데 가장자리에서 먼저 뜯기는 경우를 잡는다.
+    """면내 하중을 받는 적층의 자유 가장자리 박리 구동력을 계산한다 — 면내 강도로는 안전한데 가장자리에서 먼저 뜯기는 경우를 잡는다.
 
-    recover_ply_stresses 가 "여유 있음"이라고 답해도 자유 가장자리에서는 각 ply 의
-    σy·τxy 가 0이 되어야 해서 그 불균형이 층간 응력으로 넘어간다. 그 파손 모드를 보는
-    유일한 도구다(compute_interlaminar_stresses 는 횡전단력 Vx/Vy 가 있어야 하고,
-    순수 면내 인장에서는 0을 돌려준다).
+    recover_ply_stresses 가 여유 있다고 해도 각도 차가 큰 계면이 있으면 함께 본다. 가장자리에서 σy · τxy 가 0 이 되어야 해서 그 불균형이 층간
+    응력으로 넘어가는 모드다(compute_interlaminar_stresses 는 횡전단력이 있어야 하고 순수 면내 인장에서는 0 을 준다). O'Brien 폐형해 G =
+    (ε_x²·h/2)(E_LAM − E*) 는 박리 길이에 무관해 개시 변형률이 닫힌 꼴로 나온다. 축인장이 전제라 M 이 있으면 W130 이다.
 
-    O'Brien 폐형해: G = (ε_x²·h/2)·(E_LAM − E*). **박리 길이에 무관**하므로 임계 변형률이
-    닫힌 형태로 나온다 — ε_c = √(2·G_c/(h·ΔE)).
-    loads = {"N":[Nx,Ny,Nxy], "M":[...]} (단위 폭당). 축인장이 전제라 M 이 있으면 W130.
-    fracture(선택) = {"G_c": 층간 파괴인성} (SI: J/m², SI_mm: N/mm) — 주면 계면별 개시
-    변형률과 여유율까지, 없으면 G 순위만.
+    fracture 는 {G_c}(단일 인성) 또는 {G_Ic, G_IIc}(모드별)다. 모드별이면 두 부분적층이 거울상인 계면은 대칭 논증으로 순수 Mode
+    I(G_Ic)이고, 나머지 계면은 모드 분할을 정할 수 없어 G_Ic ~ G_IIc 범위로 답한다(보수값이 대표). 생략하면 G 순위만 낸다.
 
-    반환: 계면별 G·ΔE·개시변형률·여유율과 **dominant_driver**
-    (peel=σz 개구 | transverse_shear=τyz | in_plane_shear=τxz | none).
-    [±45] 계열은 σy 가 0이라 전단 지배, [0/90] 계열은 peel 지배로 갈린다.
-    한계: 총 G 만 주고 G_I/G_II 혼합모드 분리를 하지 않는다(W130). 구동력은 경계층 평형에
-    근거한 크기 규모 지표이지 응력장이 아니다 — 실제는 특이점을 갖는 3D 문제다.
+    응답 data 는 interfaces[](계면별 G · delta_E · dominant_driver: peel | transverse_shear |
+    in_plane_shear | none · mode_mix · 개시변형률 · 여유율), governing_interface, applied_strain_x,
+    laminate_modulus_Ex 를 담는다. 구동력은 크기 규모 지표이지 응력장이 아니다 — 실제는 특이점이 있는 3D 문제다. 계면 균열의 혼합모드 판정은
+    assess_interface_crack 에 G 를 넘긴다.
     """
     return _guarded(PIPE.run_free_edge_delamination, laminate, loads=loads, fracture=fracture)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def derive_lamina_from_constituents(
     fiber: Annotated[dict, Field(description=_A_FIBER)],
     matrix: Annotated[dict, Field(description=_A_MATRIX)],
@@ -985,18 +1013,14 @@ def derive_lamina_from_constituents(
     xi_E2: Annotated[float | None, Field(description=_A_XI_E2, json_schema_extra=_POSITIVE)] = None,
     xi_G12: Annotated[float | None, Field(description=_A_XI_G12, json_schema_extra=_POSITIVE)] = None,
 ) -> ENV.Envelope:
-    """섬유+수지 → lamina 직교이방 물성. ply 물성을 모를 때 체인의 시작점.
+    """섬유 · 수지 물성과 섬유 체적분율에서 lamina 직교이방 물성(E1 · E2 · G12 · ν12, 선택 α1 · α2 · ρ)을 추정한다.
 
-    homogenize_layer 는 등방 병렬 혼합이라 동박층 같은 혼합층 전용이다 — 이 도구가
-    섬유/수지에서 E1·E2·G12·ν12(+α1·α2·ρ)를 만든다. materialtwin 에서 수지 실측을
-    가져와 여기에 넣으면 적층 해석까지 체인이 이어진다.
-    fiber = {E1, E2, G12, nu12, alpha1?, alpha2?, rho?} (횡등방 섬유),
-    matrix = {E, nu, alpha?, rho?} (등방 수지), fiber_volume_fraction ∈ (0,1].
-    model: "halpin_tsai"(기본) | "chamis". xi_E2(기본 2)·xi_G12(기본 1)로 보정 가능.
-    **단위계 무관** — 출력 단위는 입력과 동일하다.
-    반환 material 을 laminae[].material 에 그대로 넣어 쓴다(source=estimated 로 추적됨).
-    주의: E1·ν12는 섬유 지배라 신뢰도가 높지만 **E2·G12는 기지 지배라 불확실성이 크다**
-    (W120). 함께 반환되는 Reuss–Voigt bounds 가 추정의 폭이니 사용자에게 함께 전할 것.
+    ply 물성을 모를 때 체인의 시작점이다 — 수지 측정값(예: MaterialTwin 앱)을 넣고 결과를 laminae[].material 에 그대로 넣는다(source =
+    estimated 로 추적된다). 동박층 같은 혼합층은 homogenize_layer · homogenize_patterned_layer 를 쓴다. model 은
+    "halpin_tsai"(기본) | "chamis" 다. 단위계에 무관하다 — 출력 단위는 입력과 같다.
+
+    응답 data 는 material, bounds(E2 · G12 의 Reuss–Voigt 경계), model, xi, definition, usage 를 담는다. E1 ·
+    ν12 는 섬유 지배라 믿을 만하지만 E2 · G12 는 기지 지배라 불확실성이 크다(W120) — bounds 를 사용자에게 함께 전한다.
     """
     try:
         return PIPE.run_micromechanics(fiber, matrix, fiber_volume_fraction, model=model,
@@ -1006,7 +1030,7 @@ def derive_lamina_from_constituents(
                          warnings=[], payload={"fiber": fiber if isinstance(fiber, dict) else {}})
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def compute_moisture_uptake(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     diffusion: Annotated[dict, Field(description=_A_DIFFUSION, json_schema_extra=_keys(PIPE.DIFFUSION_KEYS))],
@@ -1014,46 +1038,40 @@ def compute_moisture_uptake(
     mode: Annotated[str, Field(description=_A_MOISTURE_MODE,
                                 json_schema_extra=_enum(PIPE.MOISTURE_MODES))] = "absorption",
 ) -> ENV.Envelope:
-    """흡습에 **시간 축**을 준다 — "며칠이면 포화하나", "베이크 몇 시간" 에 답한다.
+    """Fickian 확산으로 흡습(또는 베이크 탈습)의 시간 ↔ 수분율을 계산한다 — "며칠이면 포화하나", "베이크 몇 시간이면 되나" 에 답한다.
 
-    compute_thermal_response 는 흡습 변형(delta_C)만 다루고 시간이 없다. 이 도구가
-    Fickian 확산으로 시간↔수분율을 이어 준다 — 결과의 delta_C 를 그대로 넘기면 된다.
-    diffusion = {"D": 확산계수(길이²/s — SI: m²/s, SI_mm: mm²/s), "M_inf": 포화 수분율[%M]}
-    또는 Arrhenius로 {"D0","Ed"(J/mol),"temperature_K","M_inf"}.
-    time_s 를 주면 그 시점의 수분율과 두께방향 분포까지, 없으면 특성시간(t50/t90/t99)만.
-    mode: "absorption"(기본) | "desorption"(베이크 — M_inf 를 초기 수분율로 보고 남은 양).
-    **τ = D·t/h² 하나가 지배한다 — 두께가 2배면 시간이 4배다.**
-    주의: Fickian 단순 확산 가정이고 D·M_inf 는 실측이어야 한다(W120/W130).
+    compute_thermal_response 는 흡습 변형(delta_C)만 다루고 시간이 없다 — 이 도구 결과의 state.delta_C_for_thermal_tool
+    을 그대로 넘기면 휨까지 이어진다. 무차원 시간 τ = D·t/h² 하나가 지배한다(두께가 2 배면 시간이 4 배). D · M_inf 는 재료 · 환경 측정값이어야
+    한다(W120 · W130).
+
+    응답 data 는 characteristic_times{t50, t90, t99}, M_inf, diffusivity_SI_m2_per_s 를, time_s 를 주면
+    state{tau, uptake_fraction, moisture_content, delta_C_for_thermal_tool, …} 와 두께방향 profile[] 도
+    담는다.
     """
     return _guarded(PIPE.run_moisture_uptake, laminate, diffusion=diffusion,
                     time_s=time_s, mode=mode)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def assess_partial_composite_bending(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     span: Annotated[float, Field(description=_A_SPAN, json_schema_extra=_POSITIVE)],
     core_ply: Annotated[int | None, Field(description=_A_CORE_PLY, json_schema_extra=_CORE_INDEX)] = None,
 ) -> ENV.Envelope:
-    """순응 중간층(OCA·PSA)이 끼면 CLT 굽힘강성이 과대평가된다 — 그 배수를 준다.
+    """순응 중간층(OCA · PSA 등)이 낀 스택의 실제 굽힘강성을 Newmark 부분상호작용 정해로 계산한다 — CLT 가 몇 배 과대평가하는지 준다.
 
-    CLT 는 모든 층이 **완전합성**으로 함께 굽는다고 가정한다(평면 유지). 폴더블 스택처럼
-    무른 중간층이 있으면 두 면재가 서로 미끄러져 실제 굽힘강성이 훨씬 낮다.
-    Newmark 부분상호작용 정해. 계면 하나면 α² = (G_c/t_c)(1/EA₁+1/EA₂+d²/EI₀),
-    f = 1 − 2(1−sech(αL/2))/(αL/2)², **EI_eff = EI₀/(1 − r·f)** (조화형이지 선형결합이 아니다).
-    순응층이 여러 개면 계면도 그만큼 두고 N층으로 함께 푼다.
-    **span(굽힘 스팬)이 필수다** — 합성도가 스팬에 강하게 의존한다
-    (실측 UTG/OCA/UTG, OCA G=0.3 MPa: L=1mm 에서 CLT 22.1배 과대, L=10mm 10.09배, L=200mm 1.03배).
-    core_ply 생략 시 이웃보다 10배 이상 무른 중간층을 자동 탐지한다. 코어를 여러 ply 로
-    쪼개 모델링해도(중앙 절점 배치 등) 하나로 묶어 같은 답을 낸다.
-    반환: composite_action f(0=각자 굼, 1=CLT와 동일), EI_layered/EI_full_CLT/EI_effective,
-    **clt_overprediction**(CLT ÷ 실제 — 1보다 크면 처짐·좌굴·진동수가 모두 낙관적).
-    순응층의 G13 이 없으면 G12 로 대체하고 W120 으로 알린다(α ∝ √G_c 라 민감하다).
+    CLT 는 모든 층이 완전합성으로 함께 굽는다고 본다. 무른 중간층이 있으면 면재끼리 미끄러져 실제 굽힘강성이 훨씬 낮다 — 폴더블 · 접합 스택의 처짐 · 좌굴 ·
+    진동수를 CLT 로 보기 전에 쓴다. 합성도가 스팬에 크게 달려 span 이 필수다. core_ply 를 생략하면 무른 중간층을 자동으로 찾고, 순응층이 여럿이면 계면도
+    그만큼 두고 함께 푼다. 시간에 따른 이완은 solve_stress_relaxation(span 을 줄 때)이 본다.
+
+    응답 data 는 composite_action f(0 = 각자 굽음, 1 = CLT 와 같음), EI_layered · EI_full_CLT · EI_effective,
+    clt_overprediction(CLT ÷ 실제 — 1 보다 크면 처짐 · 좌굴 · 진동수가 모두 낙관적), core_ply, faces, shear_lag 를 담는다.
+    순응층에 G13 이 없으면 G12 로 대신하고 W120 으로 알린다.
     """
     return _guarded(PIPE.run_partial_composite, laminate, span=span, core_ply=core_ply)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def solve_prescribed_curvature(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     kappa: Annotated[list | None, Field(description=_A_KAPPA)] = None,
@@ -1065,25 +1083,23 @@ def solve_prescribed_curvature(
     epsilon0: Annotated[list | None, Field(description=_A_EPSILON0)] = None,
     loads: Annotated[dict | None, Field(description=_A_PRESC_LOADS, json_schema_extra=_LOADS_NM)] = None,
 ) -> ENV.Envelope:
-    """**변위 제어** — 곡률·굽힘반경을 지정한다. 폴더블·롤투롤·맨드릴 굽힘의 실제 구속이다.
+    """곡률 · 굽힘반경을 지정하는 변위 제어로 적층 응답을 푼다 — 폴더블 · 롤투롤 · 맨드릴 굽힘의 실제 구속이다.
 
-    다른 도구는 전부 힘 제어(N/M)라 에이전트가 M = D·κ 지름길을 쓰게 되는데, 비대칭
-    스택에서 실측 **+244.8% 과대**다. 이 도구는 K[ε⁰;κ]=[N;M] 를 지정/미지 자유도로
-    분할해 정확히 푼다.
-    bend_radius(굽힘반경, 길이 단위) + bend_axis("x"|"y") 또는 kappa=[κx,κy,κxy]
-    (자유 성분은 null). epsilon0 로 면내변형도 지정할 수 있다. loads 는 자유 자유도의 힘.
-    **width 가 중요하다**: "free"(M_y=0, 자유 폭 — 기본) vs "constrained"(κ_y=0, 구속 폭).
-    두 경우 답이 다르다(실측 9.6% 차이) — 실제 지그가 어느 쪽인지 확인할 것.
-    반환: 완전한 ε⁰·κ, **equivalent_loads**(recover_ply_stresses 에 그대로 넘겨 파손 판정까지
-    이어진다), surface_strain(assess_crack_shielding 의 applied_strain 에 넣을 값 — 손으로
-    (z−z_ns)/R 을 계산하지 말 것), ply별 재료축 변형률, 그리고 지름길 M=D·κ 와의 대조.
+    다른 도구는 힘 제어(N · M)다. 곡률이 주어진 문제에 M = D·κ 지름길을 쓰면 비대칭 스택에서 크게 틀리므로, 이 도구는 K[ε⁰; κ] = [N; M] 를 지정
+    · 미지 자유도로 나눠 정확히 푼다. bend_radius + bend_axis 또는 kappa(자유 성분은 null)로 곡률을 주고 epsilon0 로 면내 변형도 지정할
+    수 있다. width 는 "free"(M_y = 0, 기본)와 "constrained"(κ_y = 0)의 답이 다르니 실제 지그를 확인한다.
+
+    응답 data 는 response{epsilon0, kappa}(완전한 값), equivalent_loads(recover_ply_stresses 에 그대로 넘겨 파손
+    판정까지 잇는다), surface_strain(assess_crack_shielding 의 applied_strain 에 넣을 값 — 손으로 (z − z_ns)/R 을
+    계산하지 않는다), per_ply_strain, naive_D_kappa(지름길과의 대조)를 담는다. 곡률을 고정한 채 시간에 따른 이완은
+    solve_stress_relaxation 을 쓴다.
     """
     return _guarded(PIPE.run_prescribed_curvature, laminate, kappa=kappa,
                     bend_radius=bend_radius, bend_axis=bend_axis, width=width,
                     epsilon0=epsilon0, loads=loads)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def compute_failure_envelope(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     plane: Annotated[str, Field(description=_A_PLANE,
@@ -1091,21 +1107,20 @@ def compute_failure_envelope(
     magnitude: Annotated[float | None, Field(description=_A_MAGNITUDE, json_schema_extra=_POSITIVE)] = None,
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
 ) -> ENV.Envelope:
-    """하중 **방향**에 대한 파손 포락선 — 어느 방향이 가장 약한지 결정론적으로 준다.
+    """하중 방향별 first-ply-failure 포락선을 계산한다 — 고정 격자(72 방향, 5° 간격)로 어느 하중 방향이 가장 약한지 결정론적으로 준다.
 
-    지금까지 최소점을 찾는 유일한 방법이 비결정론적 반복 호출이었다. 고정 **72방향**
-    격자(5도 간격)에서 방향당 Tsai-Wu 강도비를 한 번씩 계산한다.
-    plane: "Nx-Ny"(기본) | "Nx-Nxy" | "Mx-My". delta_T 를 주면 열잔류를 포함해
-    R 을 2차식으로 푼다(§19.10 — 잔류는 하중 배수와 함께 커지지 않는다).
-    반환: 방향별 failure_load·임계 ply·지배 모드, **weakest**(가장 약한 방향),
-    strongest, anisotropy_ratio(최강/최약 비 — 방향 민감도).
-    first-ply-failure 기준이다. 한계하중은 run_progressive_failure 로.
+    최약 방향을 반복 호출로 찾지 말고 이 도구를 쓴다. 방향마다 Tsai-Wu 강도비를 계산하고, delta_T 를 주면 열잔류를 넣어 R 을 2차식으로 푼다(잔류는 하중
+    배수와 함께 커지지 않는다). plane 은 "Nx-Ny"(기본) | "Nx-Nxy" | "Mx-My" 다. 한계하중은 run_progressive_failure, 한
+    하중의 ply 상세는 recover_ply_stresses 를 쓴다.
+
+    응답 data 는 points[](방향별 failure_load · 임계 ply · 지배 모드), weakest{angle_deg, failure_load,
+    critical_ply, mode}, strongest, anisotropy_ratio(최강/최약 — 방향 민감도)를 담는다.
     """
     return _guarded(PIPE.run_failure_envelope, laminate, plane=plane, magnitude=magnitude,
                     delta_t=delta_T)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def solve_required_thickness_scale(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ, json_schema_extra=_PANEL_LXLY)],
@@ -1115,20 +1130,21 @@ def solve_required_thickness_scale(
     boundary: Annotated[str, Field(description=_A_BOUNDARY,
                                     json_schema_extra=_enum(_BOUNDARY_VALUES))] = "simply_supported",
 ) -> ENV.Envelope:
-    """목표 좌굴 여유를 만족하는 **최소 두께 배율**을 폐형해로 역산한다.
+    """목표 좌굴 여유를 만족하는 최소 두께 배율 s 를 역산한다 — 전 ply 를 같은 배율로 키우면 D ∝ s³ 이라 N_cr ∝ s³ 이다.
 
-    전 ply 를 균일 배율 s 로 키우면 D ∝ s³ 이므로 **N_cr ∝ s³** 이다(실측 전 자리 일치).
-    따라서 s = (target/current)^(1/3) 가 닫힌 형태로 나온다 — 에이전트가 compute_buckling 을
-    이분법으로 5~10회 부르던 것을 1회로 바꾼다.
-    applied_Nx(압축 크기), target_margin(목표 N_cr/N, 기본 1.0), boundary 는 compute_buckling 과 동일.
-    반환: required_scale, 배율 적용 후 총두께·ply 두께, N_cr 전후.
-    **균일 배율만 유효하다** — 일부 ply 만 두껍게 하거나 적층 순서를 바꾸면 지수 법칙이 깨진다(W130).
+    compute_buckling 을 이분법으로 거듭 부르지 말고 이 도구를 한 번 부른다. applied_Nx · load_ratio · boundary 는
+    compute_buckling 의 기본 길과 같고 target_margin 은 목표 N_cr/N(기본 1.0)이다. 횡전단 유연성이 유의하면 배율을 키운 판의 FSDT
+    보정까지 반영한다(CLT 만의 값은 required_scale_clt_only).
+
+    응답 data 는 required_scale, required_total_thickness · scaled_ply_thicknesses, N_cr_current ·
+    N_cr_scaled, current_margin, shear_flexibility, mode 를 담는다. 균일 배율만 유효하다 — 일부 ply 만 두껍게 하거나 순서를
+    바꾸면 지수 법칙이 깨진다(W130).
     """
     return _guarded(PIPE.run_required_scale, laminate, panel=panel, applied_Nx=applied_Nx,
                     target_margin=target_margin, load_ratio=load_ratio, boundary=boundary)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def assess_sandwich_local_failure(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     core: Annotated[dict, Field(description=_A_CORE, json_schema_extra=_keys(PIPE.CORE_KEYS, closed=True))],
@@ -1136,58 +1152,51 @@ def assess_sandwich_local_failure(
     shear: Annotated[dict | None, Field(description=_A_SHEAR_OPT, json_schema_extra=_keys(("Vx", "Vy")))] = None,
     core_ply: Annotated[int | None, Field(description=_A_CORE_PLY, json_schema_extra=_CORE_INDEX)] = None,
 ) -> ENV.Envelope:
-    """샌드위치 국부 파손 — 면재 강도가 통과해도 여기서 먼저 걸린다.
+    """샌드위치 패널의 국부 파손 셋 — 면재 주름 · 셀 내 딤플링 · 코어 전단 — 을 대수식으로 판정한다.
 
-    compute_natural_frequencies·compute_buckling 이 R_s>0.02 로 "샌드위치는 CLT 밖"이라고
-    경고해 왔지만 지목할 도구가 없었다. 세 모드를 대수식으로 판정한다:
-    ① 면재 주름 Hoff–Mautner σ_wr = k(E_f·E_z·G_c)^(1/3) — **k 가 문헌마다 0.5~0.825 로
-    갈려 1.65배 차이난다. 단일값을 내지 않고 범위로 준다**(보수값으로 판정할 것).
-    ② 셀 내 딤플링 σ_d = 2E_f/(1−ν²)(t_f/s)² (cell_size 주면).
-    ③ 코어 전단 τ_c = V/d (shear={"Vx"} 주면).
-    core = {"Ez": 두께방향 압축탄성계수, "Gc": 코어 전단탄성계수, "cell_size"?, "shear_strength"?}.
-    **허니콤은 면내 E 와 두께방향 E_z 가 크게 달라 ply 물성으로 대체할 수 없다** — 따로 받는다.
-    applied = {"N","M"} 을 주면 면재 최대 압축응력 대비 여유와 **governing 모드**를 준다.
-    실측: CFRP 1mm 면재 + 노멕스 코어에서 주름 376 MPa 가 재료 압축강도 600 MPa 보다 먼저 온다.
+    면재 강도가 통과해도 이 모드가 먼저 올 수 있다. compute_buckling · compute_natural_frequencies 가 R_s > 0.02 로 샌드위치를
+    CLT 밖이라고 경고하면 이 도구로 넘어온다. 허니콤은 면내 E 와 두께방향 E_z 가 크게 달라 ply 물성으로 대신할 수 없어 core 로 따로 받는다. 주름은
+    Hoff–Mautner σ_wr = k(E_f·E_z·G_c)^(1/3) 인데 k 가 문헌마다 0.5 ~ 0.825 로 갈려 한 값이 아니라 범위로 준다 — 보수값으로
+    판정한다. 딤플링은 core.cell_size, 코어 전단은 shear 를 줘야 본다.
+
+    응답 data 는 modes{face_wrinkling, intracell_dimpling, core_shear}, applied 를 주면 face_stress(면재 최대
+    압축응력 · Tsai-Wu)와 governing{mode, margin, margins}, 그리고 core_ply · faces 를 담는다.
     """
     return _guarded(PIPE.run_sandwich_local, laminate, core=core, applied=applied,
                     shear=shear, core_ply=core_ply)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def estimate_spectrum_life(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     blocks: Annotated[list, Field(description=_A_BLOCKS)],
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
 ) -> ENV.Envelope:
-    """변진폭 하중 스펙트럼 — Miner 누적손상. 손으로 Σn/N 을 합산하지 말 것.
+    """변진폭 하중 스펙트럼(블록 여럿)의 피로 손상을 Miner 선형 누적으로 계산한다 — 손으로 Σn/N 을 더하지 않는다.
 
-    estimate_fatigue_life 는 등진폭 단일 블록만 받는다. 블록마다 지배 성분이 다르면
-    (열사이클 σ2, 진동 τ12) 손합산은 ply·성분 정합을 놓쳐 틀린다.
-    blocks = [{"loads_max": {"N":…,"M":…}, "loads_min"?: …, "cycles": >0, "name"?: …}, …].
-    delta_T 를 주면 모든 블록에 경화 냉각 잔류를 반영한다(§19.10 — 평균응력 이동).
-    반환: 블록별 손상·임계 ply·지배 성분, **total_damage**(D=Σn/N),
-    **repeats_to_failure**(1/D — 이 스펙트럼을 몇 번 반복하면 파손하는가), ply별 손상 분해.
-    한계: Miner 는 하중 **순서를 무시**한다 — 자릿수 판단용이다(W130).
+    estimate_fatigue_life 는 등진폭 블록 하나만 받는다. 블록마다 지배 성분이 다르면(열사이클은 σ2, 진동은 τ12) 손합산은 ply · 성분 정합을 놓쳐
+    틀린다. delta_T 를 주면 모든 블록에 경화 냉각 잔류(평균응력 이동)를 반영한다. 재료 조건(strength · fatigue)은
+    estimate_fatigue_life 와 같다.
+
+    응답 data 는 blocks[](블록별 손상 · 임계 ply · 지배 성분), total_damage(D = Σn/N), repeats_to_failure(1/D — 이
+    스펙트럼을 몇 번 반복하면 파손하나), damage_by_ply[], governing_components 를 담는다. Miner 는 하중 순서를 무시한다 — 자릿수
+    판단용이다(W130).
     """
     return _guarded(PIPE.run_load_spectrum, laminate, blocks=blocks, delta_t=delta_T)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def homogenize_patterned_layer(
     components: Annotated[list[dict], Field(description=_A_COMPONENTS)],
 ) -> ENV.Envelope:
-    """방향성 패턴층(동박 트레이스 등) → **직교이방** 물성. 패턴 방향을 살린다.
+    """방향이 있는 패턴층(동박 트레이스 등)을 평행 스트라이프로 보고 직교이방 등가 물성을 만든다 — 패턴 방향을 살린다.
 
-    homogenize_layer 는 등방 Voigt 라 방향이 사라진다 — 동박 패턴 방향만 다른 스택업
-    A/B 에 서버가 **바이트 동일한 답**을 주고 있었다(실측). PCB 의 실린더/새들 형상은
-    바로 그 방향 비대칭이 만드는 것이라 원리적으로 나올 수 없었다.
-    평행 스트라이프 가정: E1=Σf·E(스트라이프 방향, 등변형·정확), E2=1/Σ(f/E)(가로, 등응력),
-    α1 은 강성 가중, α2 는 Schapery. 동박 60% 실측으로 E1/E2 = 8.5배, α2/α1 = 2.24배.
-    components 형식은 homogenize_layer 와 같다: [{"material": isotropic, "volume_fraction": f}].
-    **반환 material 을 laminae 에 넣고 angle_deg 를 트레이스 방향으로 설정**하라 —
-    그것이 패턴 방향이 휨 형상에 반영되는 경로다.
-    등방 극한(전 상 동일 물성)에서는 homogenize_layer 와 정확히 일치한다.
-    단위계 무관 — 출력 단위는 입력과 동일.
+    homogenize_layer 는 등방 Voigt 라 방향이 사라져 패턴 방향만 다른 스택업을 구별하지 못한다. PCB 의 실린더 · 새들 휨처럼 방향 비대칭이 만드는
+    형상을 보려면 이 도구를 쓴다. E1 = Σf·E(스트라이프 방향, 등변형), E2 = 1/Σ(f/E)(가로, 등응력), α1 은 강성 가중, α2 는 Schapery 다.
+    전 상이 같은 물성이면 homogenize_layer 와 같다. 단위계에 무관하다.
+
+    응답 data 는 material(직교이방 {type, E1, E2, G12, nu12, alpha1, alpha2, rho})과 anisotropy{E1_over_E2,
+    alpha2_over_alpha1} 를 담는다. 결과를 laminae 에 넣고 angle_deg 를 트레이스 방향으로 둔다 — 그래야 패턴 방향이 휨 형상에 반영된다.
     """
     try:
         return PIPE.run_patterned_layer(components)
@@ -1196,7 +1205,7 @@ def homogenize_patterned_layer(
                          warnings=[], payload={"components": components if isinstance(components, list) else []})
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def assess_bonded_lap_joint(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     adhesive: Annotated[dict, Field(description=_A_ADHESIVE, json_schema_extra=_keys(PIPE.ADHESIVE_KEYS, closed=True))],
@@ -1206,24 +1215,22 @@ def assess_bonded_lap_joint(
     joint_type: Annotated[str, Field(description=_A_JOINT_TYPE,
                                       json_schema_extra=_enum(PIPE.JOINT_TYPES))] = "double_lap",
 ) -> ENV.Envelope:
-    """접착 겹치기 이음 — "겹침을 늘리면 강해진다"는 직관을 반박한다.
+    """접착 겹치기 이음의 접착층 전단 분포를 Volkersen 전단지연으로 계산한다 — 겹침을 늘려도 피크 전단이 줄지 않는 포화를 짚는다.
 
-    Volkersen 전단지연: ω²=(G_a/t_a)(1/EA₁+1/EA₂), τ_peak/τ_avg=(ωL/2)coth(ωL/2).
-    **ωL/2 ≫ 1 이면 τ_peak 가 겹침 길이에 무관해진다** — 실측(Al 2mm, G_a=1 GPa, t_a=0.2mm)으로
-    L=25→50 mm 에서 평균은 절반이 되는데 **피크는 1.003배만 준다**.
-    adhesive = {"G", "thickness", "shear_strength"?}. overlap·load 는 단위 폭당.
-    laminate_2 생략 시 같은 피착재로 본다.
-    **joint_type**: "double_lap"(기본, 편심 없음 — Volkersen 유효) |
-    "single_lap"(편심 있음 — 굽힘 peel 이 보통 먼저 파손시키는데 Volkersen 은 peel 을
-    모델링하지 않아 **비보수**다. W130 으로 강하게 알린다).
-    반환: τ 분포, peak_over_average, **overlap_efficiency**(겹침 중 실효 비율),
-    **saturation_overlap**(이걸 넘으면 더 늘려도 소용없는 길이), 여유율.
+    ω² = (G_a/t_a)(1/EA₁ + 1/EA₂), τ_peak/τ_avg = (ωL/2)·coth(ωL/2) 라 ωL/2 ≫ 1 이면 피크가 겹침 길이에 무관해진다.
+    overlap · load 는 단위 폭당이고 laminate_2 를 생략하면 같은 피착재로 본다. joint_type 은 "double_lap"(기본, 편심 없음)과
+    "single_lap" 이다 — single_lap 은 굽힘 peel 이 보통 먼저 파손시키는데 Volkersen 은 peel 을 담지 않아 **비보수**다(W130).
+    피착재 적층 자체의 강도는 recover_ply_stresses, 접착층이 낀 스택의 굽힘강성은 assess_partial_composite_bending 이 본다.
+
+    응답 data 는 tau_avg · tau_peak · peak_over_average, profile[](τ 분포), overlap_efficiency(겹침 중 실효
+    비율), saturation_overlap(이걸 넘으면 늘려도 소용없는 길이), shear_lag, adherends 를, adhesive.shear_strength 를
+    주면 margin(peak 기준으로 판정)도 담는다.
     """
     return _guarded(PIPE.run_lap_joint, laminate, adhesive=adhesive, overlap=overlap,
                     load=load, laminate_2=laminate_2, joint_type=joint_type)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def assess_notched_strength(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     hole_diameter: Annotated[float, Field(description=_A_HOLE_DIAMETER, json_schema_extra=_POSITIVE)],
@@ -1231,22 +1238,22 @@ def assess_notched_strength(
     d0: Annotated[float | None, Field(description=_A_D0, json_schema_extra=_POSITIVE)] = None,
     a0: Annotated[float | None, Field(description=_A_A0, json_schema_extra=_POSITIVE)] = None,
 ) -> ENV.Envelope:
-    """원공 노치 — **확정값 K_T** 와 **조건부값 σ_OH** 를 분리해서 준다.
+    """원공이 있는 적층판의 응력집중계수 K_T(확정값)와 노치 강도 σ_OH(조건부값)를 나눠서 준다.
 
-    K_T∞ = 1 + √(2(√(Ex/Ey) − νxy) + Ex/Gxy) 는 **순수 폐형해**다(등방에서 정확히 3).
-    적층에 따라 크게 갈린다 — 준등방 3.00, [0/90]s 4.92, UD 6.75.
-    노치 강도는 Whitney–Nuismer 로 계산하는데 **d0(점응력)·a0(평균응력)는 재료·적층별
-    시험 피팅 상수**이고 답이 여기에 강하게 민감하다 — 실측 [±45/0/90]s φ6.35 에서
-    d0 = 0.5~2.0 mm 만 바꿔도 σ_OH 가 234~368 MPa 로 갈린다.
-    **그래서 d0/a0 를 주지 않으면 σ_OH 를 아예 내지 않는다**(의도적 — 임의 기본값을 쓰면
-    그럴듯한 오답이 된다). unnotched_strength 와 함께 주면 계산하되 W130 으로 종속을 명시한다.
-    무한 판 가정이라 구멍이 판 폭의 1/5 를 넘으면 유한 폭 보정이 필요하다.
+    K_T∞ = 1 + √(2(√(Ex/Ey) − νxy) + Ex/Gxy) 는 순수 폐형해다(등방이면 3). 노치 강도는 Whitney–Nuismer 인데 특성거리
+    d0(점응력) · a0(평균응력)는 재료 · 적층별 시험 피팅 상수라 답이 크게 민감하다 — 그래서 d0 · a0 를 주지 않으면 σ_OH 를 내지 않는다(임의 기본값은
+    그럴듯한 오답이 된다). unnotched_strength 와 함께 주면 계산하되 W130 으로 그 종속을 적는다. 무한 판 가정이라 구멍이 판 폭의 1/5 을 넘으면 유한
+    폭 보정이 필요하다. 구멍 없는 적층의 강도 판정은 recover_ply_stresses · compute_failure_envelope, 날카로운 균열은
+    assess_crack_tip_field(등방) · assess_interface_crack(복합재)을 쓴다.
+
+    응답 data 는 K_T, effective_constants{Ex, Ey, Gxy, nu_xy}, confidence{K_T, notched_strength} 를, d0
+    · a0 와 unnotched_strength 를 주면 notched_strength 도 담는다.
     """
     return _guarded(PIPE.run_notched_strength, laminate, hole_diameter=hole_diameter,
                     unnotched_strength=unnotched_strength, d0=d0, a0=a0)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def solve_stress_relaxation(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     times_s: Annotated[list, Field(description=_A_TIMES_S)],
@@ -1259,42 +1266,39 @@ def solve_stress_relaxation(
     epsilon0: Annotated[list | None, Field(description=_A_EPSILON0)] = None,
     span: Annotated[float | None, Field(description=_A_SPAN_OPT, json_schema_extra=_POSITIVE)] = None,
 ) -> ENV.Envelope:
-    """**곡률을 고정한 채** 점탄성층이 이완할 때 M(t)·ply 응력이 떨어지는 것을 본다.
+    """곡률을 고정한 채 점탄성 층이 이완할 때 필요 모멘트 M(t) 와 ply 응력이 얼마나 떨어지는지 계산한다.
 
-    점탄성만 단독으로 보면 값이 작다 — 얇고 무른 층은 ABD 기여가 작아 자유 경계 곡률이
-    몇 % 만 변한다. **진짜 질문은 변위를 고정했을 때다**: 폴더블을 접어 둔 채 시간이 지나면
-    필요 모멘트와 ply 응력이 얼마나 떨어지는가 — 크리스(crease) 잔류의 실제 물리이고
-    변위 제어(solve_prescribed_curvature)와 짝지어야만 물을 수 있다.
-    준탄성: E(t) = E∞ + (E0 − E∞)exp(−t/τ). ply 에 material.viscoelastic {E0, Einf, tau_s} 필요.
-    bend_radius(또는 kappa)로 곡률을 지정하고 times_s 에 시점들을 준다(최대 20개).
-    width 는 §19.14 와 같은 규약("free"=M_y 0, "constrained"=κ_y 0).
-    **span 을 주면 부분합성 이완도 함께 낸다 — 폴더블은 이쪽이 지배적이다.** 순응층의 진짜
-    역할은 굽힘강성 기여가 아니라 **전단 결합**이라 CLT ABD 로는 이완 효과가 거의 안 보인다
-    (실측 M 이완 0.0%). 같은 스택을 부분합성으로 보면 합성도가 62%→7%, 유효 굽힘강성이
-    **0.66배**로 무너진다.
-    반환: 시점별 M·N·최대 ply 응력·부분합성, **M_ratio·stress_ratio·EI_effective_ratio**.
-    한계: 준탄성 근사(유전적분 없음)·단일 지수 완화 — 경향 판단용이다(W130).
+    폴더블을 접어 둔 채 시간이 지나는 상황(크리스 잔류)이다 — solve_prescribed_curvature 의 곡률 지정에 시간 축을 더한다. 준탄성 E(t) = E∞
+    + (E0 − E∞)·exp(−t/τ) 이고 ply 에 material.viscoelastic{E0, Einf, tau_s} 가 필요하다. bend_radius(또는
+    kappa)로 곡률을 주고 times_s 에 시점을 준다(1 ~ 20 개). span 을 주면 부분합성 이완도 함께 낸다 — 순응층이 낀 폴더블은 이쪽이 지배적이다(CLT
+    ABD 로는 전단 결합의 이완이 거의 보이지 않는다).
+
+    응답 data 는 times[](시점별 E · M · N · 최대 ply 응력 · 부분합성)와 relaxation{M_initial, M_final, M_ratio,
+    stress_ratio, …, span 을 주면 EI_effective_ratio}를 담는다. 준탄성 근사(유전적분 없음) · 단일 지수 완화라 경향 판단용이다(W130).
     """
     return _guarded(PIPE.run_stress_relaxation, laminate, times_s=times_s, kappa=kappa,
                     bend_radius=bend_radius, bend_axis=bend_axis, width=width,
                     epsilon0=epsilon0, span=span)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def get_reference_cases(
     case_id: Annotated[str | None, Field(description=_A_CASE_ID,
                                             json_schema_extra=_enum(sorted(REF.CASES)))] = None,
 ) -> ReferenceCases:
-    """내장 기준 케이스를 반환한다. case_id 생략 시 목록.
+    """내장 기준 케이스를 돌려준다 — case_id 를 생략하면 목록, 주면 완전한 입력과 폐형해 기대값.
 
-    각 케이스는 완전한 입력 payload(input.laminate)와 폐형해 기대값(expected)을 포함하므로,
-    입력 스키마의 실전 예시(few-shot)이자 서버 자가 검증 수단으로 쓸 수 있다.
+    이 서버를 처음 쓸 때 입력의 실전 예시(few-shot)로 쓴다. input.laminate(케이스에 따라 그 도구의 다른 인자도)를 그대로 해당 도구에 넣으면
+    expected 와 맞대어 자가 검증할 수 있다. 입력 칸 전체의 스키마는 get_server_info 의 input_schemas 에 있다.
+
+    목록이면 cases[]{case_id, description} 와 usage 를, 하나면 case_id · description · input · expected ·
+    tolerance 를 돌려준다. 없는 id 면 error 에 쓸 수 있는 id 목록을 담는다.
     """
     return REF.get(case_id)
 
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def assess_crack_tip_field(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     ply: Annotated[int, Field(description=_A_CT_PLY, json_schema_extra=_PLY_INDEX)],
@@ -1305,25 +1309,26 @@ def assess_crack_tip_field(
     fracture: Annotated[dict | None, Field(description=_A_CT_FRACTURE, json_schema_extra=_K_IC)] = None,
     hardening: Annotated[dict | None, Field(description=_A_CT_HARDENING, json_schema_extra=_keys(PIPE.HARDENING_KEYS))] = None,
 ) -> ENV.Envelope:
-    """**균열선단 장과 소성역** — 이 서버에 K(응력확대계수)가 없던 것을 메운다.
+    """등방 ply 의 균열선단 장을 폐형해로 계산한다 — 응력확대계수 K, T-응력, J, 소성역 · CTOD 와 LEFM 적용 가능성.
 
-    지금까지 파괴 쪽은 에너지 기반 폐형해(터널크랙 G_ss·O'Brien ERR·BK 혼합모드)만 있어
-    "선단 응력이 얼마냐", "소성역이 두께에 비해 큰가", "LEFM 을 써도 되는가" 를 답할 수
-    없었다. 이 도구가 그 셋을 폐형해로 답한다.
-    K = Y·σ·√(πa) 에서 시작해 **Williams 전개**(K-장 + T-응력), **소성역 셋**
-    (Irwin r_p·Irwin 보정역·Dugdale strip-yield — 정의가 달라 셋을 함께 낸다),
-    **CTOD**(Dugdale 과 그 SSY 극한 K²/Eσ_y), **J = K²/E′**, **HRR 반지름 의존**,
-    **ASTM E399 크기 요건**, **r_p/B 구속**과 **r_p/a 영역**(취성 LEFM ↔ 탄소성)을 낸다.
-    평면응력·평면변형을 **나란히** 낸다 — 전이가 점진적이라 한쪽으로 단정하지 않는다.
-    **등방 ply 전용이다.** 직교이방·층간 계면은 막는다(E100) — 그쪽은 §20.3 이다.
-    σ 는 손으로 계산하지 말고 recover_ply_stresses·solve_prescribed_curvature 에서 받는다.
+    "선단 응력이 얼마냐", "소성역이 두께에 비해 큰가", "LEFM 을 써도 되나" 에 답한다. K = Y·σ·√(πa) 에서 Williams 전개(K-장 + T-응력),
+    소성역 셋(Irwin · Irwin 보정 · Dugdale — 정의가 달라 함께 낸다), CTOD, J = K²/E′, HRR 반지름 의존, ASTM E399 크기 요건,
+    r_p/B 구속을 낸다. 평면응력 · 평면변형을 나란히 낸다 — 전이가 점진적이라 한쪽으로 단정하지 않는다. 소성역 · CTOD 는 그 ply 재료에 sigma_y 가
+    있어야 나온다.
+
+    **등방 ply 전용이다** — 직교이방 ply 와 층간 계면은 E100 으로 막으니 assess_interface_crack 을 쓴다. σ 는 손으로 계산하지 말고
+    recover_ply_stresses · solve_prescribed_curvature 에서 받는다. 결함 크기 기준의 취성 파괴는
+    assess_brittle_fracture, 반복 하중의 균열성장은 assess_crack_growth_rate 를 쓴다.
+
+    응답 data 는 K{K_I, K_II, K_effective, phase_angle_deg, …}, T_stress, J_ssy, ply, crack 을, 주는 것에 따라
+    소성역 · 크기 요건(sigma_y), margin(fracture.K_Ic), hrr(hardening)도 담는다.
     """
     return _guarded(PIPE.run_crack_tip, laminate, ply=ply, crack=crack,
                     applied_stress=applied_stress, applied_shear=applied_shear,
                     evaluate_at=evaluate_at, fracture=fracture, hardening=hardening)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def assess_brittle_fracture(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     ply: Annotated[int, Field(description=_A_BR_PLY, json_schema_extra=_PLY_INDEX)],
@@ -1333,24 +1338,25 @@ def assess_brittle_fracture(
     weibull: Annotated[dict | None, Field(description=_A_BR_WEIBULL, json_schema_extra=_keys(PIPE.WEIBULL_KEYS))] = None,
     slow_crack_growth: Annotated[dict | None, Field(description=_A_BR_SCG, json_schema_extra=_keys(PIPE.SCG_KEYS))] = None,
 ) -> ENV.Envelope:
-    """**취성 파괴** — 폴더블 UTG 의 실제 지배 파손이다. 강도는 하나의 값이 아니다.
+    """취성 등방 층(유리 · 세라믹 · 수지)의 파괴를 셋으로 답한다 — 임계 결함크기, Weibull 산포, 느린 균열성장 수명.
 
-    셋을 함께 답한다. ① **임계 결함크기** a_c = (1/π)(K_Ic/Yσ)² — 이보다 큰 결함은 그
-    응력에서 즉시 자란다. 역으로 결함을 주면 임계 응력 σ_c 를 낸다(둘은 정확히 역함수다).
-    ② **Weibull 산포** P_f = 1−exp[−(σ/σ₀)^m(V/V₀)] — 허용 파괴확률에 대응하는 강도와
-    체적 효과(큰 것이 약하다)를 낸다. ③ **느린 균열성장** da/dt = A(K_I/K_Ic)^n 을 적분한
-    파괴까지의 시간과, 정해진 수명을 버티는 허용응력.
-    **a_c 는 응력의 제곱으로 변한다** — 굽힘반경을 절반으로 줄이면 허용 결함은 1/4 이 된다.
-    실측 규모: UTG 30µm·K_Ic 0.75 MPa√m 에서 R=1mm 면 a_c = 114 nm, R=3mm 면 1.03 µm 다.
-    응력부식은 10년 허용응력을 즉시강도의 1/2.9 로 깎는다(n=16 기준).
-    등방 전용이다 — σ 는 solve_prescribed_curvature 에서 받는다.
+    ① 임계 결함크기 a_c = (1/π)(K_Ic/(Yσ))² — 이보다 큰 결함은 그 응력에서 즉시 자란다. flaw 를 주면 거꾸로 임계 응력 σ_c 를 낸다. ②
+    weibull 을 주면 P_f = 1 − exp[−(σ/σ₀)^m·(V/V₀)] 로 허용 파괴확률에 대응하는 강도와 체적 효과를 낸다. ③ slow_crack_growth
+    를 주면 da/dt = A(K_I/K_Ic)^n 을 적분한 파괴까지 시간과, duration_s 를 버티는 허용응력을 낸다. a_c 는 응력의 제곱에 반비례한다 —
+    굽힘반경을 절반으로 줄이면 허용 결함은 1/4 이 된다.
+
+    σ 는 solve_prescribed_curvature 에서 받는다. applied_stress 와 flaw 중 적어도 하나가 있어야 한다. 섬유 복합재 층과 층간은
+    assess_interface_crack, 선단 장은 assess_crack_tip_field 를 쓴다.
+
+    응답 data 는 critical_flaw_size(applied_stress) 또는 critical_stress(flaw), flaw_geometry, K_Ic 를, 주는
+    것에 따라 weibull · slow_crack_growth 도 담는다.
     """
     return _guarded(PIPE.run_brittle_fracture, laminate, ply=ply, fracture=fracture,
                     applied_stress=applied_stress, flaw=flaw, weibull=weibull,
                     slow_crack_growth=slow_crack_growth)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def assess_interface_crack(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     interface: Annotated[int, Field(description=_A_IC_INTERFACE, json_schema_extra=_INTERFACE_INDEX)],
@@ -1360,18 +1366,17 @@ def assess_interface_crack(
     r_curve: Annotated[dict | None, Field(description=_A_IC_RCURVE, json_schema_extra=_keys(PIPE.RCURVE_KEYS))] = None,
     power_law: Annotated[dict | None, Field(description=_A_IC_POWERLAW, json_schema_extra=_keys(PIPE.POWER_LAW_KEYS))] = None,
 ) -> ENV.Envelope:
-    """**복합재·계면 균열** — assess_crack_tip_field(등방)가 막아 둔 자리를 받는다.
+    """복합재 · 이종 계면 균열을 계산한다 — 직교이방 선단의 G, 계면의 진동 특이성, 혼합모드 판정, R-곡선.
 
-    넷을 낸다. ① **직교이방 선단**(Sih–Paris–Irwin) G_I = K_I²·√(a₁₁a₂₂/2)·√(…) —
-    등방을 넣으면 정확히 1/E 로 환원되고, T300/에폭시 섬유방향 균열은 같은 K 에서 G 가
-    등방 대비 **4.66배**다. ratio_to_isotropic 이 1 에서 멀면 등방 K 식을 쓸 수 없다는 뜻이다.
-    ② **진동 특이성** — Dundurs β≠0 이면 선단이 r^(−1/2+iε) 로 진동해 **모드비가 재료 상수가
-    아니다.** ε = (1/2π)ln[(1−β)/(1+β)] 를 내고 기준길이를 1000배 바꿀 때의 모드비 이동을
-    함께 적는다(CFRP/수지 28도). ③ **혼합모드 판정** — 멱법칙과 Benzeggagh–Kenane 을 함께
-    내고 **두 기준이 다른 답을 주면 경고한다**(어느 쪽이 맞는지는 시험이 정한다).
-    ④ **R-곡선**(섬유 브리징) — 두 극한은 정확하지만 중간은 시험 피팅이라 confidence 로
-    분리 보고한다.
-    G 는 assess_free_edge_delamination 에서 받아 넘기면 된다.
+    assess_crack_tip_field 가 등방 전용이라 막아 둔 자리다. ① 직교이방 선단(Sih–Paris–Irwin): 같은 K 에서 G 가 등방과 얼마나 다른지
+    ratio_to_isotropic 으로 준다 — 1 에서 멀면 등방 K 식을 쓰면 안 된다. ② 진동 특이성: Dundurs β ≠ 0 이면 모드비가 재료 상수가 아니라
+    기준길이에 따라 바뀐다. ③ 혼합모드 판정: energy_release{G_I, G_II} 와 toughness 를 주면 멱법칙과 Benzeggagh–Kenane 을 함께
+    내고 두 기준이 다른 답을 주면 경고한다. ④ R-곡선(섬유 브리징): 두 극한은 정확하지만 중간은 시험 피팅이라 confidence 로 갈라 낸다. G 는
+    assess_free_edge_delamination 에서 받아 넘기면 된다.
+
+    응답 data 는 interface{index, between, plies}, orthotropic_tip{lower, upper}(ply 별 G_over_K2 ·
+    ratio_to_isotropic), dundurs{alpha, beta, oscillation_index, …} 를, 주는 것에 따라 mixed_mode(G_I ·
+    G_II · 위상각 · criterion)와 r_curve 도 담는다.
     """
     return _guarded(PIPE.run_interface_crack, laminate, interface=interface,
                     energy_release=energy_release, toughness=toughness,
@@ -1379,7 +1384,7 @@ def assess_interface_crack(
                     power_law=power_law)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def assess_crack_growth_rate(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     ply: Annotated[int, Field(description=_A_CG_PLY, json_schema_extra=_PLY_INDEX)],
@@ -1390,26 +1395,24 @@ def assess_crack_growth_rate(
     fracture: Annotated[dict | None, Field(description=_A_CG_FRACTURE, json_schema_extra=_K_IC)] = None,
     roughness: Annotated[dict | None, Field(description=_A_CG_ROUGH, json_schema_extra=_keys(PIPE.ROUGHNESS_KEYS))] = None,
 ) -> ENV.Envelope:
-    """**균열성장(손상허용)** — da/dN = C(ΔK)^m. 이 도구는 **전부 B등급이다.**
+    """초기 결함에서 반복 하중으로 자라는 균열의 성장 속도와 반복수를 Paris 식 da/dN = C(ΔK)^m 으로 계산한다 — 결과는 전부 시험 피팅 상수에 종속이다.
 
-    식의 모양은 문헌 확립이지만 **값이 시험 피팅 상수에 종속된다**(C·m·ΔK_th·γ·Hurst).
-    그래서 응답의 모든 블록에 `confidence: requires_fitted_constants` 를 달고 폐형해
-    확정값과 갈라 보고한다 — assess_notched_strength 의 d0/a0 와 같은 대우다.
-    내는 것: ΔK, da/dN(문턱 아래면 0), **문턱 결함크기** a_th = (1/π)(ΔK_th/YΔσ)²,
-    Walker 응력비 보정, a₀→a_f 반복수(m=2 는 로그 가지 — §20.2 와 같은 0/0 함정),
-    K_Ic 를 주면 **임계 결함크기 교차 게이트**(a_final 이 그걸 넘으면 경고).
-    **러프니스는 예측식이 아니다** — 파면 거칠기→인성의 확립된 폐형해가 없어 측정한
-    Hurst 지수를 되읽는 지표만 낸다.
-    **응력-수명과 다른 질문이다.** estimate_fatigue_life·estimate_spectrum_life 는
-    Goodman + S-N·Miner 이고 이쪽은 초기 결함을 가정한 균열성장이다 — 같은 부품에서 두
-    답이 자릿수로 갈릴 수 있고 그때는 짧은 쪽이 지배한다.
+    손상허용(초기 결함 가정) 질문에 쓴다. 응력-수명(estimate_fatigue_life · estimate_spectrum_life — Goodman + S-N ·
+    Miner)과는 다른 질문이라 같은 부품에서 두 답이 자릿수로 갈릴 수 있고, 그때는 짧은 쪽이 지배한다. 식의 모양은 확립돼 있지만 값이 C · m · ΔK_th · γ
+    에 달려 있어 모든 블록에 confidence: requires_fitted_constants 를 단다. 등방 ply 전용이다.
+
+    ΔK, da/dN(문턱 아래면 0), 문턱 결함크기 a_th, Walker 응력비 보정, a_initial → a_final 반복수를 내고, fracture.K_Ic 를
+    주면 임계 결함크기를 내고 a_final 이 그것을 넘으면 경고한다. roughness 는 예측식이 아니라 측정한 Hurst 지수를 되읽는 지표다.
+
+    응답 data 는 delta_K, paris{C, m, threshold, rate, cycles, confidence}, loading, confidence 를, 주는
+    것에 따라 critical_flaw_size · roughness 도 담는다.
     """
     return _guarded(PIPE.run_crack_growth, laminate, ply=ply, delta_stress=delta_stress,
                     growth=growth, cycle=cycle, stress_ratio=stress_ratio,
                     fracture=fracture, roughness=roughness)
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def build_laminate_from_geometry(
     stackup: Annotated[dict, Field(description=_A_GI_STACKUP)],
     materials: Annotated[dict | None, Field(description=_A_GI_MATERIALS, json_schema_extra=_MATERIAL_MAP)] = None,
@@ -1419,26 +1422,32 @@ def build_laminate_from_geometry(
     load_axis: Annotated[str | None, Field(description=_A_GI_LOADAXIS,
                                               json_schema_extra=_enum(("L1", "L2")))] = None,
 ) -> ENV.Envelope:
-    """**StepForge 형상 → 이 서버의 laminate 입력.** 형상이 아는 것과 모르는 것을 가른다.
+    """StepForge 형상 응답(stackup_profile)을 이 서버의 laminate 입력과 panel 로 옮긴다 — 형상이 아는 것(층 순서 · 두께 · 외곽)과
+    모르는 것(물성 · 적층각)을 가른다.
 
-    StepForge `stackup_profile` 은 이 서버의 `laminate` 모양을 보고 만들어졌고
-    (그쪽 요청서가 우리 스키마를 인용한다) 포털 절차 R1 은 `bend_profile` 로 같은 길을
-    2026-09-14 부터 돌리고 있다. 그런데 실호출로 네 군데가 끊어져 있다 —
-    `angle_deg` 가 없고(형상이 알 수 없다), `material_name` 만 와서 물성이 없고,
-    `panel` 이 `{"L1": √면적}` 이라 **우리 `{"Lx","Ly"}` 와 키도 값도 다르다**.
-    이 도구가 그것을 메운다. 물성과 적층각은 **받거나 거절한다** — 지어내지 않고,
-    반쯤 채운 laminate 를 내보내지 않는다(그것이 조용히 틀린 답의 출발이다).
-    `ready: true` 면 `laminate` 와 `panel` 을 다른 도구에 그대로 넣는다. `false` 면
-    `missing[].where` 가 무엇을 어디서 받는지 말한다.
-    **종횡비를 잃으면 오차 방향이 도구마다 반대다** — 좌굴은 보수적이지만 순응층 게이트는
-    비보수다(실측 5.82배 과대평가가 경고 없음으로 바뀐다). 실제 치수를 알면 `panel` 로 줄 것.
+    StepForge 형상에서 좌굴 · 굽힘 · 순응층 판단으로 이어 갈 때 첫 단계로 쓴다. 물성은 materials(재질 이름 → 물성, 예: MaterialTwin 앱에서
+    받은 값)로, 적층각은 angles 로 받거나 거절한다 — 지어내지 않고 반쯤 채운 laminate 를 내지 않는다. 이 서버는 다른 MCP 를 대신 부르지 않는다.
+    bend_profile 응답을 bend 로 주면 solve_prescribed_curvature 로 잇는 길을 안내한다.
+
+    응답 data 는 ready, laminate(ready 일 때만), panel{Lx, Ly}, panel_resolution, missing[](무엇을 어디서 받아 올지
+    — where), geometry_notes, thickness_check, usage 를 담는다. ready: true 면 laminate 와 panel 을 다른 도구에
+    그대로 넣는다. 외곽 치수가 {"L1": √면적} 뿐이면 종횡비를 잃고 오차 방향이 도구마다 반대가 된다(좌굴은 보수적, 순응층 판정은 비보수) — 실제 치수를 알면
+    panel 로 준다.
     """
     return _guarded(PIPE.run_geometry_intake, stackup, materials=materials,
                     angles=angles, panel=panel, bend=bend, load_axis=load_axis)
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool
 def get_server_info() -> ServerInfo:
-    """서버·엔진 버전, 지원 단위계, 한계값, Tool·오류코드 목록을 반환한다."""
+    """서버 · 엔진 버전, 단위계, 한계값, 규약, 오류 코드 목록, laminate 입력의 전체 스키마를 돌려준다.
+
+    처음 연결할 때나 입력 칸(열 · 흡습 · 강도 · 피로 · 점탄성 등 선택 칸)의 정확한 꼴이 필요할 때 부른다 — 도구 인자 스키마는 laminate 를 얕게만 싣고 칸
+    전체는 여기 input_schemas.laminate 에 있다. 입력 예시는 get_reference_cases 가 준다.
+
+    응답은 server · server_version · engine_version, unit_systems, limits{max_plies, max_payload_bytes,
+    max_batch}, conventions(적층 순서 · 각도 · 하중 규약), error_codes{코드: 이름}, input_schemas{laminate},
+    determinism(같은 빌드 안에서 같은 입력이면 바이트 동일한 응답)을 담는다.
+    """
     return {
         "server": config.SERVER_NAME,
         "server_version": config.SERVER_VERSION,

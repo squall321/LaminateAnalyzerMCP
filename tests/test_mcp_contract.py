@@ -8,11 +8,13 @@
 from __future__ import annotations
 
 import json
+import re
 
 import anyio
 import pytest
 
 import app.mcp_server as srv
+from app import config
 from app.services import pipeline as PIPE
 from app.services import reference_cases as REF
 
@@ -35,6 +37,42 @@ def _call(name, arguments):
     content = result[0] if isinstance(result, tuple) else result
     return json.loads(content[0].text)
 
+
+
+# ── C1 설명의 꼴 ────────────────────────────────────────────────────────────
+# 결정 번호 · 실측 일화 · 날짜는 문서에 둔다 — 2,000개 속에서 고르는 모델에게는 읽을거리일 뿐이다
+_HISTORY = re.compile(r"§|실측|20\d\d-\d\d|지금까지")
+
+
+def test_descriptions_follow_the_contract_form():
+    """한 문장(무엇을 하나) → 언제 쓰나 · 형제 도구(이름으로) → 돌려주는 꼴. 이력 없이 1,500자 안."""
+    for name, tool in TOOLS.items():
+        d = tool.description
+        paras = d.split("\n\n")
+        assert len(paras) >= 3, name
+        assert paras[0].endswith(".") and "다. " not in paras[0], name        # 첫 단락은 한 문장
+        assert any(other in d for other in TOOLS if other != name), name      # 형제 도구를 이름으로
+        assert "응답" in paras[-1] or "돌려준다" in paras[-1], name              # 돌려주는 꼴
+        assert not _HISTORY.search(d), (name, _HISTORY.search(d))
+        assert len(d) <= 1500, (name, len(d))
+
+
+def test_descriptions_carry_no_source_indentation():
+    """3.12 는 docstring 을 다듬지 않는다 — 들여쓰기 공백이 설명에 실려 나가지 않아야 한다."""
+    assert [n for n, t in TOOLS.items()
+            if any(line.startswith(" ") for line in t.description.splitlines())] == []
+
+
+def test_limits_in_descriptions_are_the_servers_limits():
+    """설명에 적은 상한은 코드 상수와 같아야 한다 — 손으로 적은 숫자는 낡는다."""
+    d = {name: " ".join(tool.description.split()) for name, tool in TOOLS.items()}   # 줄바꿈을 편다
+    assert f"최대 {config.MAX_BATCH}개" in d["batch_evaluate_laminates"]
+    assert f"{config.MAX_BATCH}개를 넘기면" in d["batch_evaluate_laminates"]
+    assert f"({config.COMPUTE_TIMEOUT_S:g} s)" in d["run_sensitivity_analysis"]
+    assert f"ply 가 {config.SUMMARY_PLY_LIMIT} 장을 넘으면" in d["recover_ply_stresses"]
+    assert f"상위 {config.SUMMARY_TOP_N} 개" in d["recover_ply_stresses"]
+    assert f"{PIPE.ENVELOPE_DIRECTIONS} 방향" in d["compute_failure_envelope"]
+    assert f"1 ~ {PIPE.RELAX_TIME_LIMIT} 개" in d["solve_stress_relaxation"]
 
 # ── C3 닫힌 어휘는 enum ─────────────────────────────────────────────────────
 def test_every_string_argument_advertises_its_closed_vocabulary():

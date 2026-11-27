@@ -363,8 +363,9 @@ _A_FRACTURE_EDGE = ('층간 파괴인성 객체 {"G_c"} 또는 {"G_Ic", "G_IIc",
                     'J/m², SI_mm 면 N/mm 다. G_Ic·G_IIc 를 주면 두 부분적층이 거울상인 계면은 '
                     '순수 Mode I(G_Ic)로 판정하고, 나머지 계면은 모드 분할을 정할 수 없어 '
                     'G_Ic ~ G_IIc 범위(보수값이 대표)로 답한다. 생략하면 개시 변형률 없이 G 순위만 낸다.')
-_A_FIBER = ('섬유 물성 객체 — 등방이면 {"E", "nu"}, 횡등방이면 {"E1", "E2", "G12", "nu12"} '
-            '(+선택 alpha1·alpha2·rho). 단위는 SI 면 Pa, SI_mm 면 MPa 다.')
+_A_FIBER = ('섬유 물성 객체 {"E1", "E2", "G12", "nu12"} (횡등방, +선택 alpha1·alpha2·rho). '
+            '유리섬유처럼 등방이면 E1 = E2 = E, G12 = E/(2(1+ν)), nu12 = ν 로 넣는다({"E", "nu"} '
+            '꼴은 받지 않는다). 단위는 SI 면 Pa, SI_mm 면 MPa 다.')
 _A_MATRIX = '수지 물성 객체 — 보통 등방 {"E", "nu"} (+선택 alpha·rho). 단위는 fiber 와 같다.'
 _A_VF = "섬유 체적분율(0 초과 1 이하) — 실제 프리프레그는 0.55~0.65 다."
 _A_MICRO_MODEL = (f"환산 모델 — {_alts(PIPE.MICRO_MODELS)}. halpin_tsai 는 보정계수 ξ 를 쓰고 "

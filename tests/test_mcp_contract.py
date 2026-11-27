@@ -351,6 +351,21 @@ def test_free_edge_toughness_description_matches_the_mode_handling():
     assert {r["mode_mix"]["basis"] for r in rows} == {"mirror_symmetry", "unknown"}
     assert all("onset_strain_range" in r for r in rows if r["mode_mix"]["basis"] == "unknown")
 
+
+def test_fiber_description_states_the_only_form_the_server_takes():
+    """설명은 등방 섬유 {E, nu} 도 받는다고 했지만 서버는 {E1, E2, G12, nu12} 만 받는다."""
+    d = TOOLS["derive_lamina_from_constituents"].parameters["properties"]["fiber"]["description"]
+    assert "받지 않는다" in d
+    matrix = {"E": 3500.0, "nu": 0.35}
+    iso = _call("derive_lamina_from_constituents",
+                {"fiber": {"E": 72000.0, "nu": 0.22}, "matrix": matrix, "fiber_volume_fraction": 0.6})
+    assert iso["errors"][0]["code"] == "E100"
+    e, nu = 72000.0, 0.22      # 설명이 적은 대로 옮기면 받는다
+    ok = _call("derive_lamina_from_constituents",
+               {"fiber": {"E1": e, "E2": e, "G12": e / (2 * (1 + nu)), "nu12": nu}, "matrix": matrix,
+                "fiber_volume_fraction": 0.6})
+    assert ok["errors"] == []
+
 # ── C7 결과 꼴 — outputSchema 와 구조 결과 ──────────────────────────────────────
 def test_every_tool_publishes_an_output_schema_with_real_fields():
     for name, tool in TOOLS.items():

@@ -3511,6 +3511,12 @@ def _num_ok(v, positive=True):
             and math.isfinite(v) and (v > 0 if positive else True))
 
 
+def _vec3_ok(v) -> bool:
+    """길이 3 리스트이고 성분이 유한한 숫자나 null(자유 성분)인가 — 곡률 · 면내변형 지정의 꼴."""
+    return (isinstance(v, list) and len(v) == 3
+            and all(x is None or _num_ok(x, positive=False) for x in v))
+
+
 def run_micromechanics(fiber, matrix, fiber_volume_fraction, model: str = "halpin_tsai",
                        xi_E2: float | None = None, xi_G12: float | None = None,
                        include_debug: bool = False) -> dict:
@@ -5166,9 +5172,10 @@ def run_stress_relaxation(payload, times_s, kappa=None, bend_radius=None,
         other = 0.0 if width == "constrained" else None
         kap_si = [kv, other, None] if bend_axis == "x" else [other, kv, None]
     elif kappa is not None:
-        if not (isinstance(kappa, list) and len(kappa) == 3):
+        if not _vec3_ok(kappa):
             return ENV.build(data=None, errors=[item("E100", field="kappa",
-                                                     detail="kappa는 길이 3 리스트여야 합니다")],
+                                                     detail="kappa는 길이 3 리스트여야 합니다 "
+                                                            "(각 성분은 숫자 또는 null)")],
                              warnings=warnings, payload=payload, unit_system=si.unit_system,
                              include_debug=include_debug, t0=t0)
         kap_si = [None if v is None else float(v) * units.TO_SI[si.unit_system]["kappa"]
@@ -5184,8 +5191,14 @@ def run_stress_relaxation(payload, times_s, kappa=None, bend_radius=None,
                                                  detail="width는 free|constrained, bend_axis는 x|y")],
                          warnings=warnings, payload=payload, unit_system=si.unit_system,
                          include_debug=include_debug, t0=t0)
-    eps_si = ([None if v is None else float(v) for v in epsilon0]
-              if isinstance(epsilon0, list) and len(epsilon0) == 3 else None)
+    # 꼴이 틀린 epsilon0 를 버리고 답하면 지정했다고 믿게 된다 — 곡률 지정 도구처럼 거절한다
+    if epsilon0 is not None and not _vec3_ok(epsilon0):
+        return ENV.build(data=None, errors=[item("E100", field="epsilon0",
+                                                 detail="epsilon0는 길이 3 리스트여야 합니다 "
+                                                        "(자유 성분은 null)")],
+                         warnings=warnings, payload=payload, unit_system=si.unit_system,
+                         include_debug=include_debug, t0=t0)
+    eps_si = [None if v is None else float(v) for v in epsilon0] if epsilon0 is not None else None
     presc = PRE.build_prescription(kap_si, eps_si)
 
     from app.solver import failure as FAIL

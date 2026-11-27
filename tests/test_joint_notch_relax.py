@@ -175,6 +175,27 @@ def test_relaxation_needs_prescribed_curvature():
                                        )["errors"][0]["code"] == "E100"
 
 
+
+@pytest.mark.parametrize("kw", [
+    {"bend_radius": 5.0, "epsilon0": [0.001, 0.0]},        # 길이 2 — 조용히 버리고 답하던 꼴
+    {"bend_radius": 5.0, "epsilon0": ["a", None, None]},   # 숫자 아님 — E501 이던 꼴
+    {"kappa": [0.2, "a", None]},
+    {"kappa": [0.2, float("nan"), None]},
+])
+def test_relaxation_rejects_malformed_vectors_like_prescribed_curvature(kw):
+    """곡률 지정 도구와 같은 꼴만 받는다 — 틀린 epsilon0 를 버리고 답하면 지정했다고 믿게 된다."""
+    env = srv.solve_stress_relaxation(fold(), times_s=[0.0, 3600.0], **kw)
+    assert env["errors"] and env["errors"][0]["code"] == "E100", env["errors"]
+    assert env["errors"][0]["field"] in ("epsilon0", "kappa")
+    same = srv.solve_prescribed_curvature(fold(), **kw)
+    assert same["errors"][0]["code"] == "E100"
+
+
+def test_relaxation_still_takes_free_components():
+    env = srv.solve_stress_relaxation(fold(), times_s=[0.0, 3600.0], bend_radius=5.0,
+                                      epsilon0=[0.001, None, None])
+    assert env["errors"] == [] and env["data"]["prescribed_dof"] == ["eps_x", "kappa_x"]
+
 def test_modulus_decays_exponentially():
     """E(t) = E∞ + (E0−E∞)exp(−t/τ) — τ 에서 63% 이완."""
     d = srv.solve_stress_relaxation(fold(), times_s=[0.0, 3600.0, 1e9],

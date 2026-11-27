@@ -830,22 +830,21 @@ def compute_buckling(
 ) -> ENV.Envelope:
     """직교이방 판의 좌굴 임계하중을 계산한다 — 2축 압축은 폐형해 · 1항 Ritz 로, 전단이 낀 조합하중은 다항 Ritz 로 푼다.
 
-    길이 둘이다. ① 기본 — 압축과 load_ratio = Ny/Nx(압축 양수)를 받는다. 단순지지 4변은 Navier 폐형해(m · n 스캔)이고, 고정단이 낀 경계는
-    1항 Ritz 라 **상계 — 비보수**다(W130). D16 · D26 은 무시하되 유의하면 W130, 비대칭 적층은 축소강성 D* 로 근사한다(W130).
-    applied_Nx 를 주면 margin 을 낸다(판정은 governing_factor).
+    길이 둘이다. ① 기본 — load_ratio = Ny/Nx(압축 양수)의 2축 압축. 단순지지 4변은 Navier 폐형해(m · n 스캔)이고 고정단이 낀 경계는 1항
+    Ritz 라 **상계 — 비보수**다. D16 · D26 무시와 비대칭 적층의 D* 근사는 W130 으로 알린다. applied_Nx 를 주면 margin 을 낸다(판정은
+    governing_factor).
 
-    ② loads={"Nx", "Ny", "Nxy"}(압축 양수 · 인장 음수) — 전단 · 조합하중과 D16 · D26 을 근사 없이 다항 Ritz 로 풀고 S · C 16종
-    경계를 모두 받는다. 단순지지가 아닌 경계에서 정확한 값이 필요하면 순압축이라도 이 길로 부른다. 이 길도 상계라 convergence.gap · converged 를 함께
-    읽는다. D16 · D26 이 있으면 전단 부호에 따라 임계값이 갈린다 — 부호를 모르면 governing_multiplier 를 쓴다.
+    ② loads={"Nx", "Ny", "Nxy"}(압축 양수) — 전단 · 조합하중과 D16 · D26 을 근사 없이 다항 Ritz 로 푼다. 고정단이 낀 경계는
+    순압축이라도 이 길이 정확하다. 이 길도 상계라 convergence.gap · converged 를 함께 읽고, D16 · D26 이 있으면 전단 부호에 따라 값이 갈리니
+    부호를 모르면 governing_multiplier 를 쓴다.
 
-    boundary 는 "simply_supported" | "clamped" | S · C 네 글자다. ①은 앞 두 글자를 x 변 쌍, 뒤 두 글자를 y 변 쌍으로 읽고,
-    ②는 x=0 · x=Lx · y=0 · y=Ly 순서로 읽어 접지 않는다(응답의 boundary_edges 로 확인). **자유변(F)은 거부한다**(E100). 횡전단
-    변형을 반영한 FSDT 값을 transverse_shear_fsdt 에 함께 낸다 — 두꺼운 판 · 샌드위치는 그 값으로 판정한다.
+    boundary 는 "simply_supported" | "clamped" | S · C 네 글자 — ①은 변 쌍(앞 둘 x · 뒤 둘 y)으로, ②는 x=0 · x=Lx
+    · y=0 · y=Ly 순서로 읽는다(boundary_edges 로 확인). **자유변(F)은 거부한다**(E100). 두꺼운 판 · 샌드위치는
+    transverse_shear_fsdt(횡전단 반영)로 판정한다.
 
-    응답 data 는 ①이면 N_cr · mode{m, n} · boundary_pairs · transverse_shear · margin, ②면
-    critical{multiplier, loads, mode}(배수가 1 보다 작으면 이미 좌굴이다) · reversed_load_set ·
-    shear_sign_reversed · governing_multiplier · convergence · boundary_edges 를 담는다. 좌굴 이후 거동은
-    compute_postbuckling, 목표 여유를 맞추는 두께는 solve_required_thickness_scale 을 쓴다.
+    응답 data 는 ①이면 N_cr · mode · transverse_shear · margin, ②면 critical{multiplier, loads, mode}(배수가
+    1 보다 작으면 이미 좌굴) · reversed_load_set · shear_sign_reversed · governing_multiplier · convergence 를
+    담는다. 좌굴 이후는 compute_postbuckling, 목표 여유의 두께는 solve_required_thickness_scale 을 쓴다.
     """
     return _guarded(PIPE.run_buckling, laminate, panel=panel, load_ratio=load_ratio,
                     boundary=boundary, loads=loads,

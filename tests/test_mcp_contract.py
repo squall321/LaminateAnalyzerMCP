@@ -45,7 +45,7 @@ _HISTORY = re.compile(r"§|실측|20\d\d-\d\d|지금까지")
 
 
 def test_descriptions_follow_the_contract_form():
-    """한 문장(무엇을 하나) → 언제 쓰나 · 형제 도구(이름으로) → 돌려주는 꼴. 이력 없이 1,500자 안."""
+    """한 문장(무엇을 하나) → 언제 쓰나 · 형제 도구(이름으로) → 돌려주는 꼴. 이력 없이 1,000자 안."""
     for name, tool in TOOLS.items():
         d = tool.description
         paras = d.split("\n\n")
@@ -54,7 +54,7 @@ def test_descriptions_follow_the_contract_form():
         assert any(other in d for other in TOOLS if other != name), name      # 형제 도구를 이름으로
         assert "응답" in paras[-1] or "돌려준다" in paras[-1], name              # 돌려주는 꼴
         assert not _HISTORY.search(d), (name, _HISTORY.search(d))
-        assert len(d) <= 1500, (name, len(d))
+        assert len(d) <= 1000, (name, len(d))   # 게이트웨이 카드는 1,000자 넘는 설명을 넘친 것으로 센다
 
 
 def test_descriptions_carry_no_source_indentation():

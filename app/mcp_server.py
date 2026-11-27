@@ -293,7 +293,7 @@ _A_INCLUDE = f"반환할 블록만 고른다 — {_alts(PIPE.VALID_INCLUDE)} 중
 _A_NEUTRAL_AXIS_MODE = (f"중립면 정의 — {_alts(PIPE.NA_MODES)}. clt_weighted 는 ABD 기준 "
                         f"가중 중립면, beam_equivalent 는 단위 폭 보 등가다.")
 _A_INCLUDE_ABD_6X6 = "참이면 A·B·D 를 6×6 한 덩어리로도 함께 낸다(3×3 블록은 그대로 낸다)."
-_A_INCLUDE_DEBUG = "참이면 중간값·계산 시간을 debug 블록에 담는다. 결정론 계약에서 제외되는 유일한 블록이다."
+_A_INCLUDE_DEBUG = "참이면 계산 시간 · 시각을 debug 블록에 담는다. 결정론 계약에서 제외되는 유일한 블록이다."
 
 _A_LOADS = ('단위 폭당 하중 {"N": [Nx, Ny, Nxy], "M": [Mx, My, Mxy]} — N 은 힘/길이, M 은 '
             '모멘트(=힘). 생략하면 0 이다. 압축은 음수다.')
@@ -304,6 +304,10 @@ _A_DETAIL = (f"반환 상세도 — {_alts(PIPE.DETAIL_MODES)}. auto 는 ply 가
 _A_PANEL = (f'판 크기 {{{", ".join(_alts([k]) for k in PIPE.PANEL_KEYS)}}} (양수, 길이 단위) — '
             f'**압축 하중이면 반드시 준다.** 주면 강도·좌굴 여유를 같은 척도로 정렬해 '
             f'governing_mode 를 낸다. 없으면 W130 으로 경고만 한다.')
+
+_A_PANEL_THERMAL = (f'판 크기 {{{", ".join(_alts([k]) for k in PIPE.PANEL_KEYS)}}} (양수, 길이 단위) — '
+                    f'주면 판 휨(warpage)과 면내가 구속될 때의 좌굴(restrained_buckling)을 함께 낸다. '
+                    f'없으면 자유 변형 · 곡률 · 잔류응력만 낸다.')
 
 _A_LOADS_MAX = ('사이클 한쪽 끝의 단위 폭당 하중 {"N": [...], "M": [...]} — loads 와 같은 꼴·단위다.')
 _A_LOADS_MIN = ("사이클 다른 끝의 하중. 생략하면 0 이라 영-인장(R=0) 이고, 완전반복은 부호 반대 "
@@ -326,7 +330,8 @@ _A_PRESC_LOADS = ('자유 자유도에 걸 단위 폭당 하중 {"N": [...], "M"
 _A_MODE_NA = _A_NEUTRAL_AXIS_MODE
 _A_CRITERIA = (f'합격 기준 객체 — 받는 키는 {{{", ".join(_alts([k]) for k in EVAL.CRITERIA_KEYS)}}} '
                f'이고 값은 그 지표의 한계(숫자)다. 지원하지 않는 키는 note 로 되돌려 준다.')
-_A_LANGUAGE = f"리포트 언어 — {_alts(PIPE.REPORT_LANGUAGES)}. 숫자는 같고 글만 바뀐다."
+_A_LANGUAGE = (f"리포트 언어 — {_alts(PIPE.REPORT_LANGUAGES)}. 제목 · 요약 · 표 머리가 바뀌고 숫자는 같다. "
+               f"권고 · 경고 · 가정 · 정의 글은 한국어 그대로다.")
 _A_LOADS_REQ = ('단위 폭당 하중 {"N": [Nx, Ny, Nxy], "M": [Mx, My, Mxy]} (필수) — N 은 힘/길이, '
                 'M 은 모멘트(=힘). 압축은 음수다.')
 _A_SCAN_PRINCIPAL = ("참이면 면내 주방향을 훑어 최대·최소 유효 강성 방향을 함께 낸다. "
@@ -354,6 +359,11 @@ _A_LOAD_RATIO = ("2축 하중비 R = Ny/Nx (무차원, 압축 양수 규약). 0 
                  "1 이면 등2축이다. 음수면 횡방향 인장이다.")
 _A_APPLIED_NX = ("작용 압축 하중 크기 Nx (양수, 단위 폭당 힘/길이) — 주면 여유율을 함께 낸다. "
                  "판정에는 margin.governing_factor(횡전단 보정 포함)를 쓸 것.")
+# 같은 이름이라도 두 도구에서는 필수이고 margin 을 내지 않는다 — 공유하면 거짓이 된다(인자 감사)
+_A_APPLIED_NX_POST = ("작용 압축 하중 크기 Nx (필수, 양수, 단위 폭당 힘/길이) — N_cr 과 견주어 좌굴 후 "
+                      "진폭 · 강성비 · 유효폭을 낸다. N_cr 이하면 좌굴 전이다(buckled: false).")
+_A_APPLIED_NX_SCALE = ("작용 압축 하중 크기 Nx (필수, 양수, 단위 폭당 힘/길이) — target_margin 은 이 "
+                       "하중에 대한 N_cr/N 이다.")
 _A_RITZ_LOADS = (f'전단을 포함한 하중 집합 {{{", ".join(_alts([k]) for k in PIPE.RITZ_LOAD_KEYS)}}} '
                  f'(단위 폭당 힘/길이, 압축 양수·인장 음수). **주면 다항 Ritz 전단 좌굴 경로**로 '
                  f'간다 — Nxy 는 사인 모드들을 커플링시켜 1항으로는 고유값이 아예 없다. '
@@ -402,13 +412,14 @@ _A_CORE_PLY = ("순응층(코어)의 0 기반 색인 — 생략하면 자동 탐
                "미만인 내부 구간). 여러 ply 로 쪼갠 코어는 구간 전체로 넓혀 잡는다.")
 _A_PLANE = (f"포락선을 그릴 하중 평면 — {_alts(tuple(PIPE.ENVELOPE_PLANES))}. "
             f"두 축의 조합마다 최약 방향이 다르다.")
-_A_MAGNITUDE = ("방향 탐침 하중의 크기(단위 폭당) — 생략하면 자동으로 고른다. 결과는 크기에 "
+_A_MAGNITUDE = ("방향 탐침 하중의 크기(단위 폭당) — 생략하면 1.0 이다. 결과는 크기에 "
                 "무관하게 정규화되므로 보통 줄 필요가 없다.")
 _A_TARGET_MARGIN = "목표 좌굴 여유(양수) — 1.0 이면 임계와 같아지는 두께다. 1.5 면 50% 여유다."
 _A_CORE = ('코어 물성 객체 {"Ez", "Gc", "cell_size"?, "shear_strength"?} — Ez·Gc·shear_strength 는 '
            '응력 단위, cell_size 는 길이 단위다. cell_size 가 없으면 셀 내 딤플링을 보지 않는다.')
 _A_APPLIED = ('면내 하중 {"N": [...], "M": [...]} (단위 폭당) — 면재 압축응력을 여기서 푼다. '
-              '생략하면 국부 파손 응력만 내고 여유는 내지 않는다.')
+              '생략하면 면재 모드(주름 · 딤플링)의 여유는 내지 않는다 — 코어 전단 여유는 shear 와 '
+              'core.shear_strength 로 따로 낸다.')
 _A_SHEAR_OPT = ('횡전단력 {"Vx"?, "Vy"?} (단위 폭당) — 코어 전단응력은 합력 √(Vx²+Vy²)/d 로 '
                 '푼다. 생략하면 코어 전단을 보지 않는다.')
 _A_BLOCKS = ('변진폭 블록 목록 [{"loads_max": {...}, "loads_min"?: {...}, "cycles": }, ...] — '
@@ -555,7 +566,8 @@ _D_FRACTURE_CRACK = {"applied_strain": "적용 변형률(무차원)", "gamma_tar
 _D_RITZ_LOADS = {"Nx": "x 막하중(압축 양수)", "Ny": "y 막하중(압축 양수)", "Nxy": "면내 전단 막하중"}
 _D_SHEAR = {"Vx": "x 횡전단력(힘/길이)", "Vy": "y 횡전단력(힘/길이)"}
 _D_FRACTURE_EDGE = {"G_c": "단일 층간 인성 (J/m² · N/mm)", "G_Ic": "Mode I 층간 인성",
-                    "G_IIc": "Mode II 층간 인성", "eta": "BK 지수(기본 2)"}
+                    "G_IIc": "Mode II 층간 인성",
+                    "eta": "BK 지수 — 지금은 결과를 바꾸지 않는다(모드가 정해지는 계면이 순수 Mode I 뿐)"}
 _D_DIFFUSION = {"D": "확산계수 (m²/s · mm²/s)", "M_inf": "포화 흡습률 [%M]",
                 "D0": "아레니우스 선지수", "Ed": "활성화 에너지 [J/mol]", "temperature_K": "온도 [K]"}
 _D_CORE = {"Ez": "두께방향 압축 탄성계수", "Gc": "코어 전단 탄성계수", "cell_size": "셀 크기(길이)",
@@ -770,7 +782,7 @@ def generate_design_report(
 def compute_thermal_response(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
-    panel: Annotated[dict | None, Field(description=_A_PANEL, json_schema_extra=_PANEL_LXLY)] = None,
+    panel: Annotated[dict | None, Field(description=_A_PANEL_THERMAL, json_schema_extra=_PANEL_LXLY)] = None,
     delta_C: Annotated[float | None, Field(description=_A_DELTA_C)] = None,
 ) -> ENV.Envelope:
     """온도 변화 ΔT · 수분 변화 ΔC 에 의한 자유 변형을 계산한다 — 유효 CTE · 곡률 · ply 잔류응력, panel 을 주면 판 휨과 구속 좌굴까지.
@@ -1038,7 +1050,7 @@ def compute_large_deflection(
 def compute_postbuckling(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ, json_schema_extra=_PANEL_LXLY)],
-    applied_Nx: Annotated[float, Field(description=_A_APPLIED_NX, json_schema_extra=_POSITIVE)],
+    applied_Nx: Annotated[float, Field(description=_A_APPLIED_NX_POST, json_schema_extra=_POSITIVE)],
     load_ratio: Annotated[float, Field(description=_A_LOAD_RATIO)] = 0.0,
 ) -> ENV.Envelope:
     """좌굴 이후(N > N_cr) 거동을 계산한다 — 처짐 진폭 · 면내 접선강성 저하 · 유효폭.
@@ -1216,7 +1228,7 @@ def compute_failure_envelope(
 def solve_required_thickness_scale(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ, json_schema_extra=_PANEL_LXLY)],
-    applied_Nx: Annotated[float, Field(description=_A_APPLIED_NX, json_schema_extra=_POSITIVE)],
+    applied_Nx: Annotated[float, Field(description=_A_APPLIED_NX_SCALE, json_schema_extra=_POSITIVE)],
     target_margin: Annotated[float, Field(description=_A_TARGET_MARGIN, json_schema_extra=_POSITIVE)] = 1.0,
     load_ratio: Annotated[float, Field(description=_A_LOAD_RATIO)] = 0.0,
     boundary: Annotated[str, Field(description=_A_BOUNDARY,

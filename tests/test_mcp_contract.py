@@ -433,6 +433,23 @@ def test_fiber_description_states_the_only_form_the_server_takes():
                 "fiber_volume_fraction": 0.6})
     assert ok["errors"] == []
 
+
+def test_shared_descriptions_do_not_lie_in_the_tools_that_share_them():
+    """한 글을 여러 도구가 나눠 쓰면 한쪽에서 거짓이 된다 — 인자 감사가 찾은 자리들."""
+    p = {n: t.parameters["properties"] for n, t in TOOLS.items()}
+    iso = srv.get_reference_cases("isotropic_square_buckling")["input"]
+    for tool in ("compute_postbuckling", "solve_required_thickness_scale"):     # 필수이고 margin 이 없다
+        d = p[tool]["applied_Nx"]["description"]
+        assert "margin.governing_factor" not in d and "여유율을 함께 낸다" not in d
+        out = getattr(srv, tool)(iso["laminate"], panel=iso["panel"], applied_Nx=50.0)["data"]
+        assert "margin" not in out
+    assert "governing_mode" not in p["compute_thermal_response"]["panel"]["description"]
+    env = srv.compute_failure_envelope(srv.get_reference_cases("cross_ply_fpf")["input"]["laminate"])
+    assert "1.0" in p["compute_failure_envelope"]["magnitude"]["description"]
+    assert env["data"]["probe_magnitude"] == 1.0
+    dbg = srv.analyze_laminate(iso["laminate"], include_debug=True)["debug"]
+    assert set(dbg) == {"elapsed_ms", "timestamp"} and "중간값" not in p["analyze_laminate"]["include_debug"]["description"]
+
 # ── C7 결과 꼴 — outputSchema 와 구조 결과 ──────────────────────────────────────
 def test_every_tool_publishes_an_output_schema_with_real_fields():
     for name, tool in TOOLS.items():

@@ -271,6 +271,58 @@ def test_objects_advertised_as_closed_are_closed_on_the_server(tool, arg, argume
     assert arg in env["errors"][0]["field"]
 
 
+
+# ── C4 · C5 목록 — 원소 꼴과 서버가 거르는 개수 ──────────────────────────────────
+def test_no_list_argument_leaves_its_elements_untyped():
+    """`items: {}` 는 모델에게 아무것도 알리지 않는다 — 파이썬 `list` 인자도 원소 꼴을 싣는다."""
+    assert [(n, a) for n, a, s in _args() for b in _branches(s)
+            if b.get("type") == "array" and not b.get("items")] == []
+
+
+_VISCO = {"type": "isotropic", "E": 1.0, "nu": 0.49,
+          "viscoelastic": {"E0": 1.0, "Einf": 0.05, "tau_s": 3600.0}}
+_FOLD = {"unit_system": "SI_mm", "laminae": [
+    {"material": {"type": "isotropic", "E": 71000.0, "nu": 0.22}, "angle_deg": 0.0, "thickness": 0.05},
+    {"material": _VISCO, "angle_deg": 0.0, "thickness": 0.025},
+    {"material": {"type": "isotropic", "E": 4000.0, "nu": 0.35}, "angle_deg": 0.0, "thickness": 0.05}]}
+_CU = {"material": {"type": "isotropic", "E": 117000.0, "nu": 0.34}, "volume_fraction": 0.6}
+_RESIN = {"material": {"type": "isotropic", "E": 3500.0, "nu": 0.35}, "volume_fraction": 0.4}
+
+
+def _list_cases():
+    fpf = srv.get_reference_cases("cross_ply_fpf")["input"]["laminate"]
+    fat = srv.get_reference_cases("fatigue_reversed_cycle")["input"]
+    block = {"loads_max": fat["loads_max"], "loads_min": fat["loads_min"], "cycles": 1000.0}
+    relax = {"laminate": _FOLD, "bend_radius": 5.0}
+    return [   # (도구, 인자, 끝값 안, 바로 밖, 그 밖의 인자)
+        ("batch_evaluate_laminates", "laminates", [fpf] * config.MAX_BATCH,
+         [fpf] * (config.MAX_BATCH + 1), {}),
+        ("batch_evaluate_laminates", "laminates", [fpf], [], {}),
+        ("solve_stress_relaxation", "times_s", [float(t) for t in range(PIPE.RELAX_TIME_LIMIT)],
+         [float(t) for t in range(PIPE.RELAX_TIME_LIMIT + 1)], relax),
+        ("solve_stress_relaxation", "times_s", [0.0], [-1.0], relax),
+        ("solve_stress_relaxation", "epsilon0", [0.001, None, None], [0.001, 0.0],
+         {**relax, "times_s": [0.0, 3600.0]}),
+        ("solve_prescribed_curvature", "kappa", [0.2, None, None], [0.2, None], {"laminate": _FOLD}),
+        ("homogenize_layer", "components", [_CU, _RESIN], [{**_CU, "volume_fraction": 1.0}], {}),
+        ("homogenize_patterned_layer", "components", [_CU, _RESIN],
+         [_CU, {**_RESIN, "material": {**_RESIN["material"], "nu": 0.5}}], {}),
+        ("estimate_spectrum_life", "blocks", [block], [], {"laminate": fat["laminate"]}),
+        ("estimate_spectrum_life", "blocks", [block], [{**block, "colour": 1.0}],
+         {"laminate": fat["laminate"]}),
+        ("estimate_spectrum_life", "blocks", [block], [{**block, "cycles": 0.0}],
+         {"laminate": fat["laminate"]}),
+    ]
+
+
+@pytest.mark.parametrize("tool,arg,inside,outside,rest", _list_cases())
+def test_advertised_list_shapes_are_the_servers_checks(tool, arg, inside, outside, rest):
+    """알린 개수 · 원소 꼴의 끝값은 받고 바로 밖은 서버가 E 코드로 거른다 — SDK 는 막지 않는다."""
+    ok = _call(tool, {**rest, arg: inside})
+    bad = _call(tool, {**rest, arg: outside})
+    assert ok["data"] is not None, ok["errors"]
+    assert bad["data"] is None and bad["errors"][0]["code"] in ("E100", "E103"), bad["errors"]
+
 # ── C2 단위 — 흡습은 β 와 같은 수분 단위다 ────────────────────────────────────
 def test_moisture_units_agree_across_the_descriptions():
     """Δc 는 '무차원 질량비(0.01 = 1%)', β 는 '[1/%M] 에폭시 ~3e-3' 이라 적혀 있었다 — 둘을 따르면

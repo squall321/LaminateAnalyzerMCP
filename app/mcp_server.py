@@ -200,18 +200,31 @@ def _keys(keys, *, closed: bool = False, required=(), strings=("geometry",)):
     return _object(shape)
 
 
+def _array(shape: dict):
+    """목록 인자의 원소 꼴 · 개수를 알린다(포털 계약 C4 · C5) — 받는 형은 list 그대로라 검증은
+    서버가 한다(결정 11). 개수는 서버가 실제로 거르는 것만 적는다. 선택 인자면 null 이 아닌
+    array 가지에 싣는다."""
+    def extra(schema: dict) -> None:
+        for branch in schema.get("anyOf", [schema]):
+            if branch.get("type") == "array":
+                branch.update(shape)
+    return extra
+
+
 _laminate_schema = _object(_LAMINATE_SHALLOW)
 
 
 def _laminates_schema(schema: dict) -> None:
-    """laminate 목록 인자 — 원소마다 같은 얕은 스키마다."""
+    """laminate 목록 인자 — 원소마다 같은 얕은 스키마고, 한 번에 1 ~ MAX_BATCH 개다."""
     schema["items"] = dict(_LAMINATE_SHALLOW)
+    schema["minItems"], schema["maxItems"] = 1, config.MAX_BATCH
 
 
 _NM = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
-_LOADS_NM = _object({"type": "object", "properties": {
+_LOADS_SHAPE = {"type": "object", "properties": {
     "N": {**_NM, "description": "[Nx, Ny, Nxy] 단위 폭당 힘/길이"},
-    "M": {**_NM, "description": "[Mx, My, Mxy] 단위 폭당 모멘트"}}})
+    "M": {**_NM, "description": "[Mx, My, Mxy] 단위 폭당 모멘트"}}}
+_LOADS_NM = _object(_LOADS_SHAPE)
 _PANEL_LXLY = _object({"type": "object", "required": list(PIPE.PANEL_KEYS),
                        "additionalProperties": False,
                        "properties": {k: {"type": "number", "exclusiveMinimum": 0}
@@ -219,6 +232,30 @@ _PANEL_LXLY = _object({"type": "object", "required": list(PIPE.PANEL_KEYS),
 _K_IC = _keys(("K_Ic",))
 _MATERIAL_MAP = _object({"type": "object", "additionalProperties":
                          _LAMINATE_SHALLOW["properties"]["laminae"]["items"]["properties"]["material"]})
+
+# 목록 인자(C4 · C5) — 원소 꼴과 서버가 거르는 개수
+_VEC3 = _array({"items": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+                "minItems": 3, "maxItems": 3})                          # 자유 성분은 null
+_TIMES = _array({"items": {"type": "number", "minimum": 0},
+                 "minItems": 1, "maxItems": PIPE.RELAX_TIME_LIMIT})
+_ANGLES = _array({"items": {"type": "number"}})                          # 개수 = 층 수
+_BLOCKS = _array({"minItems": 1, "items": {
+    "type": "object", "required": ["loads_max", "cycles"], "additionalProperties": False,
+    "properties": {"loads_max": _LOADS_SHAPE, "loads_min": _LOADS_SHAPE,
+                   "cycles": {"type": "number", "exclusiveMinimum": 0},
+                   "name": {"type": "string"}}}})
+
+
+def _components(nu: dict):
+    """균질화 구성상 — 등방 재질과 체적분율(0, 1], 둘 이상. 패턴층만 nu 범위를 거른다."""
+    return _array({"minItems": 2, "items": {
+        "type": "object", "required": ["material", "volume_fraction"],
+        "properties": {
+            "material": {"type": "object", "required": ["type", "E", "nu"], "properties": {
+                "type": {"type": "string", "enum": ["isotropic"]},
+                "E": {"type": "number", "exclusiveMinimum": 0}, "nu": {"type": "number", **nu},
+                "alpha": {"type": "number"}, "rho": {"type": "number"}}},
+            "volume_fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}}}})
 
 
 # 경계조건으로 받는 값 — 이름 둘과 S·C 네 글자 16종(세 도구가 전부 받는 것을 쟀다. 자유변 F 는
@@ -696,7 +733,7 @@ def compute_thermal_response(
 
 @_tool
 def homogenize_layer(
-    components: Annotated[list[dict], Field(description=_A_COMPONENTS)],
+    components: Annotated[list[dict], Field(description=_A_COMPONENTS, json_schema_extra=_components({}))],
 ) -> ENV.Envelope:
     """방향 없는 혼합층(예: 동박률이 있는 PCB 동박층)의 면내 등가 물성을 등방 Voigt 병렬 혼합으로 만든다.
 
@@ -1074,13 +1111,13 @@ def assess_partial_composite_bending(
 @_tool
 def solve_prescribed_curvature(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
-    kappa: Annotated[list | None, Field(description=_A_KAPPA)] = None,
+    kappa: Annotated[list | None, Field(description=_A_KAPPA, json_schema_extra=_VEC3)] = None,
     bend_radius: Annotated[float | None, Field(description=_A_BEND_RADIUS, json_schema_extra=_POSITIVE)] = None,
     bend_axis: Annotated[str, Field(description=_A_BEND_AXIS,
                                      json_schema_extra=_enum(PIPE.BEND_AXES))] = "x",
     width: Annotated[str, Field(description=_A_WIDTH,
                                  json_schema_extra=_enum(PIPE.WIDTH_MODES))] = "free",
-    epsilon0: Annotated[list | None, Field(description=_A_EPSILON0)] = None,
+    epsilon0: Annotated[list | None, Field(description=_A_EPSILON0, json_schema_extra=_VEC3)] = None,
     loads: Annotated[dict | None, Field(description=_A_PRESC_LOADS, json_schema_extra=_LOADS_NM)] = None,
 ) -> ENV.Envelope:
     """곡률 · 굽힘반경을 지정하는 변위 제어로 적층 응답을 푼다 — 폴더블 · 롤투롤 · 맨드릴 굽힘의 실제 구속이다.
@@ -1169,7 +1206,7 @@ def assess_sandwich_local_failure(
 @_tool
 def estimate_spectrum_life(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
-    blocks: Annotated[list, Field(description=_A_BLOCKS)],
+    blocks: Annotated[list, Field(description=_A_BLOCKS, json_schema_extra=_BLOCKS)],
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
 ) -> ENV.Envelope:
     """변진폭 하중 스펙트럼(블록 여럿)의 피로 손상을 Miner 선형 누적으로 계산한다 — 손으로 Σn/N 을 더하지 않는다.
@@ -1187,7 +1224,8 @@ def estimate_spectrum_life(
 
 @_tool
 def homogenize_patterned_layer(
-    components: Annotated[list[dict], Field(description=_A_COMPONENTS)],
+    components: Annotated[list[dict], Field(description=_A_COMPONENTS, json_schema_extra=_components(
+        {"exclusiveMinimum": -1, "exclusiveMaximum": 0.5}))],
 ) -> ENV.Envelope:
     """방향이 있는 패턴층(동박 트레이스 등)을 평행 스트라이프로 보고 직교이방 등가 물성을 만든다 — 패턴 방향을 살린다.
 
@@ -1256,14 +1294,14 @@ def assess_notched_strength(
 @_tool
 def solve_stress_relaxation(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
-    times_s: Annotated[list, Field(description=_A_TIMES_S)],
+    times_s: Annotated[list, Field(description=_A_TIMES_S, json_schema_extra=_TIMES)],
     bend_radius: Annotated[float | None, Field(description=_A_BEND_RADIUS, json_schema_extra=_POSITIVE)] = None,
-    kappa: Annotated[list | None, Field(description=_A_KAPPA)] = None,
+    kappa: Annotated[list | None, Field(description=_A_KAPPA, json_schema_extra=_VEC3)] = None,
     bend_axis: Annotated[str, Field(description=_A_BEND_AXIS,
                                      json_schema_extra=_enum(PIPE.BEND_AXES))] = "x",
     width: Annotated[str, Field(description=_A_WIDTH,
                                  json_schema_extra=_enum(PIPE.WIDTH_MODES))] = "free",
-    epsilon0: Annotated[list | None, Field(description=_A_EPSILON0)] = None,
+    epsilon0: Annotated[list | None, Field(description=_A_EPSILON0, json_schema_extra=_VEC3)] = None,
     span: Annotated[float | None, Field(description=_A_SPAN_OPT, json_schema_extra=_POSITIVE)] = None,
 ) -> ENV.Envelope:
     """곡률을 고정한 채 점탄성 층이 이완할 때 필요 모멘트 M(t) 와 ply 응력이 얼마나 떨어지는지 계산한다.
@@ -1416,7 +1454,7 @@ def assess_crack_growth_rate(
 def build_laminate_from_geometry(
     stackup: Annotated[dict, Field(description=_A_GI_STACKUP)],
     materials: Annotated[dict | None, Field(description=_A_GI_MATERIALS, json_schema_extra=_MATERIAL_MAP)] = None,
-    angles: Annotated[list | None, Field(description=_A_GI_ANGLES)] = None,
+    angles: Annotated[list | None, Field(description=_A_GI_ANGLES, json_schema_extra=_ANGLES)] = None,
     panel: Annotated[dict | None, Field(description=_A_GI_PANEL, json_schema_extra=_keys(("Lx", "Ly", "L1", "L2")))] = None,
     bend: Annotated[dict | None, Field(description=_A_GI_BEND)] = None,
     load_axis: Annotated[str | None, Field(description=_A_GI_LOADAXIS,

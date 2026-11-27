@@ -131,14 +131,29 @@ def _types_only(x):
     return x
 
 
+def _untyped_items_dropped(x, ref):
+    """고정본이 원소 꼴을 몰랐던(`items: {}`, 파이썬 `list`) 목록이면 원소 꼴도 알리기만 한 것이다.
+
+    그 자리의 `items` 만 걷는다 — `list[str]` 처럼 형에서 온 원소 꼴은 그대로 견준다.
+    """
+    if isinstance(x, dict) and isinstance(ref, dict):
+        out = {k: _untyped_items_dropped(v, ref.get(k)) for k, v in x.items()}
+        if ref.get("items") == {}:
+            out.pop("items", None)
+        return out
+    if isinstance(x, list) and isinstance(ref, list):
+        return [_untyped_items_dropped(v, r) for v, r in zip(x, ref)] + x[len(ref):]
+    return x
+
+
 @pytest.mark.parametrize("tool", ALL_TOOLS)
 def test_type_and_default_unchanged(schemas, tool):
     props = schemas[tool]["properties"]
     for name, ref in CONTRACT[tool]["args"].items():
         spec = props[name]
         assert spec.get("type") == ref["type"], f"{tool}.{name} 형(type) 변경"
-        assert _types_only(spec.get("anyOf")) == _types_only(ref["anyOf"]), \
-            f"{tool}.{name} 형(anyOf) 변경"
+        assert _types_only(_untyped_items_dropped(spec.get("anyOf"), ref["anyOf"])) == \
+            _types_only(_untyped_items_dropped(ref["anyOf"], ref["anyOf"])), f"{tool}.{name} 형(anyOf) 변경"
         assert spec.get("default", "<<none>>") == ref["default"], f"{tool}.{name} 기본값 변경"
 
 

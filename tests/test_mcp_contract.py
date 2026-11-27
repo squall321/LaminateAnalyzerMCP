@@ -323,6 +323,38 @@ def test_advertised_list_shapes_are_the_servers_checks(tool, arg, inside, outsid
     assert ok["data"] is not None, ok["errors"]
     assert bad["data"] is None and bad["errors"][0]["code"] in ("E100", "E103"), bad["errors"]
 
+
+# ── C2 중첩 칸 설명 · C3 중첩 enum ───────────────────────────────────────────────
+def _nested(schema, path=""):
+    """객체 칸 · 목록 원소 · anyOf 가지를 따라 내려간다 — 게이트웨이 카드가 세는 길과 같다."""
+    for key, sub in (schema.get("properties") or {}).items():
+        yield path + key, sub
+        yield from _nested(sub, path + key + ".")
+        for b in sub.get("anyOf") or []:
+            yield from _nested(b, path + key + ".")
+        if isinstance(sub.get("items"), dict):
+            yield from _nested(sub["items"], path + key + "[].")
+
+
+def test_every_nested_field_is_described():
+    """카드의 nested_described_ratio 목표는 1.0 이다 — 칸이 늘면 뜻도 함께 적는다."""
+    bare = [f"{n}.{p}" for n, t in TOOLS.items() for p, sub in _nested(t.parameters)
+            if not str(sub.get("description") or "").strip()]
+    assert bare == []
+
+
+def test_nested_geometry_names_are_the_servers_vocabulary():
+    from app.solver import cracktip as CT
+    geo = [(n, p, sub) for n, t in TOOLS.items() for p, sub in _nested(t.parameters)
+           if p.endswith(".geometry")]
+    assert {p for _, p, _ in geo} == {"crack.geometry", "flaw.geometry", "cycle.geometry"}
+    assert all(sub.get("enum") == sorted(CT.GEOMETRIES) for _, _, sub in geo)
+    glass = {"unit_system": "SI_mm", "laminae": [
+        {"material": {"type": "isotropic", "E": 71000.0, "nu": 0.22}, "angle_deg": 0.0, "thickness": 0.1}]}
+    env = _call("assess_crack_tip_field", {"laminate": glass, "ply": 0, "applied_stress": 100.0,
+                                           "crack": {"a": 0.01, "geometry": "oval"}})
+    assert env["errors"][0]["code"] == "E100" and env["errors"][0]["field"] == "crack.geometry"
+
 # ── C2 단위 — 흡습은 β 와 같은 수분 단위다 ────────────────────────────────────
 def test_moisture_units_agree_across_the_descriptions():
     """Δc 는 '무차원 질량비(0.01 = 1%)', β 는 '[1/%M] 에폭시 ~3e-3' 이라 적혀 있었다 — 둘을 따르면

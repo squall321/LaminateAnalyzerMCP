@@ -511,6 +511,9 @@
       - [x] C4 · C5 보완 — 목록 인자 9곳에 원소 꼴과 서버가 거르는 개수(laminates 1 ~ 32 · times_s 1 ~ 20 ·
             kappa · epsilon0 길이 3 · components 2 이상 · blocks 닫힌 꼴). `items: {}` 로 나가던 목록 0개 ·
             끝값 안은 받고 바로 밖은 서버가 거르는 것을 MCP 경로로 잰다(11건) · tools/list +2.1 KB
+      - [x] C2 · C3 중첩 — 객체 칸마다 한 줄 뜻(`_keys(keys, docs)` — 어긋나면 불러올 때 멈춘다) ·
+            형상 이름 셋은 enum. 게이트웨이 카드 셈법으로 nested_described 461/624 → 624/624 ·
+            enum_args 136 → 139 · tools/list 인자+설명 125.1 → 129.9 K자(상한 130 K 안)
       - [ ] R2 — 대표 업무 둘 ~ 다섯(목적 · 차례 · 입구 도구 · 확인할 쓰기)을 포털에 보낸다
       - [ ] P2 · P3 — SDK 2.x: 격리된 venv 에서 시제품부터(2.0 이 FastMCP 를 바꿔 `mcp<2` 핀이 있다)
       - [ ] 커밋마다 tools/list 실측(contract 표 숫자) · 전체 시험 · push 는 사용자 확인 + 5차 동결 해제 뒤

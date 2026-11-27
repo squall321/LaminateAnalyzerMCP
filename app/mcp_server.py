@@ -17,6 +17,7 @@ from app.services import envelope as ENV
 from app.services import pipeline as PIPE
 from app.services import evaluation as EVAL
 from app.services import reference_cases as REF
+from app.solver import cracktip as CT
 from app.solver import plate_navier as NAV
 
 _INSTRUCTIONS = """적층 복합재 중립면·ABD·평가 지표를 결정론적으로 계산하는 서버.
@@ -161,7 +162,7 @@ _LAMINATE_SHALLOW = {
                                   "description": "적층각 [deg] — +x → 섬유 1축, CCW 양수"},
                     "material": {
                         "type": "object", "required": ["type"],
-                        "properties": {"type": {"type": "string", "enum": [
+                        "properties": {"type": {"type": "string", "description": "재질 꼴", "enum": [
                             *_literal_values(SC.IsotropicMaterial, "type"),
                             *_literal_values(SC.Orthotropic2DMaterial, "type")]}},
                         "description": ("물성 — isotropic 이면 E · nu, orthotropic_2d 면 E1 · E2 · "
@@ -185,14 +186,19 @@ def _object(shape: dict):
     return extra
 
 
-def _keys(keys, *, closed: bool = False, required=(), strings=("geometry",)):
-    """칸 이름과 형만 아는 객체 — 값은 숫자, 형상 이름(geometry)만 글자다.
+def _keys(keys, docs: dict, *, closed: bool = False, required=(), strings=("geometry",)):
+    """칸 이름 · 형 · 한 줄 뜻을 아는 객체 — 값은 숫자, 형상 이름(geometry)만 글자(enum)다.
 
-    `closed` 는 서버가 모르는 칸을 **실제로 거를 때만** 켠다(재 본 것만 — panel · Ritz 하중 ·
-    core · adhesive · 층간 fracture). 거르지 않는 객체에 닫혔다고 적으면 거짓이 된다.
+    `docs` 는 칸마다의 뜻이다(게이트웨이 카드가 중첩 칸의 설명도 센다). 칸이 늘면 뜻도 함께
+    적어야 하므로 둘이 어긋나면 불러올 때 멈춘다. `closed` 는 서버가 모르는 칸을 **실제로 거를
+    때만** 켠다(재 본 것만 — panel · Ritz 하중 · core · adhesive · 층간 fracture). 거르지 않는
+    객체에 닫혔다고 적으면 거짓이 된다.
     """
-    shape = {"type": "object",
-             "properties": {k: {"type": "string" if k in strings else "number"} for k in keys}}
+    if set(docs) != set(keys):
+        raise ValueError(f"칸과 뜻이 어긋난다: {sorted(set(keys) ^ set(docs))}")
+    shape = {"type": "object", "properties": {
+        k: {**({"type": "string", "enum": sorted(CT.GEOMETRIES)} if k in strings
+               else {"type": "number"}), "description": docs[k]} for k in keys}}
     if required:
         shape["required"] = list(required)
     if closed:
@@ -227,9 +233,10 @@ _LOADS_SHAPE = {"type": "object", "properties": {
 _LOADS_NM = _object(_LOADS_SHAPE)
 _PANEL_LXLY = _object({"type": "object", "required": list(PIPE.PANEL_KEYS),
                        "additionalProperties": False,
-                       "properties": {k: {"type": "number", "exclusiveMinimum": 0}
-                                      for k in PIPE.PANEL_KEYS}})
-_K_IC = _keys(("K_Ic",))
+                       "properties": {k: {"type": "number", "exclusiveMinimum": 0, "description": d}
+                                      for k, d in zip(PIPE.PANEL_KEYS, ("x 변 길이(Nx 방향)",
+                                                                        "y 변 길이"))}})
+_K_IC = _keys(("K_Ic",), {"K_Ic": "파괴인성 (Pa√m · MPa√mm)"})
 _MATERIAL_MAP = _object({"type": "object", "additionalProperties":
                          _LAMINATE_SHALLOW["properties"]["laminae"]["items"]["properties"]["material"]})
 
@@ -241,9 +248,10 @@ _TIMES = _array({"items": {"type": "number", "minimum": 0},
 _ANGLES = _array({"items": {"type": "number"}})                          # 개수 = 층 수
 _BLOCKS = _array({"minItems": 1, "items": {
     "type": "object", "required": ["loads_max", "cycles"], "additionalProperties": False,
-    "properties": {"loads_max": _LOADS_SHAPE, "loads_min": _LOADS_SHAPE,
-                   "cycles": {"type": "number", "exclusiveMinimum": 0},
-                   "name": {"type": "string"}}}})
+    "properties": {"loads_max": {**_LOADS_SHAPE, "description": "사이클 한끝 하중"},
+                   "loads_min": {**_LOADS_SHAPE, "description": "다른 끝 — 생략하면 0"},
+                   "cycles": {"type": "number", "exclusiveMinimum": 0, "description": "반복 횟수"},
+                   "name": {"type": "string", "description": "블록 이름"}}}})
 
 
 def _components(nu: dict):
@@ -251,11 +259,15 @@ def _components(nu: dict):
     return _array({"minItems": 2, "items": {
         "type": "object", "required": ["material", "volume_fraction"],
         "properties": {
-            "material": {"type": "object", "required": ["type", "E", "nu"], "properties": {
-                "type": {"type": "string", "enum": ["isotropic"]},
-                "E": {"type": "number", "exclusiveMinimum": 0}, "nu": {"type": "number", **nu},
-                "alpha": {"type": "number"}, "rho": {"type": "number"}}},
-            "volume_fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}}}})
+            "material": {"type": "object", "required": ["type", "E", "nu"], "description": "등방 재질",
+                         "properties": {
+                "type": {"type": "string", "enum": ["isotropic"], "description": "재질 꼴"},
+                "E": {"type": "number", "exclusiveMinimum": 0, "description": "탄성계수"},
+                "nu": {"type": "number", **nu, "description": "포아송비"},
+                "alpha": {"type": "number", "description": "CTE [1/K]"},
+                "rho": {"type": "number", "description": "밀도"}}},
+            "volume_fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1,
+                                "description": "체적분율 — 합이 1"}}}})
 
 
 # 경계조건으로 받는 값 — 이름 둘과 S·C 네 글자 16종(세 도구가 전부 받는 것을 쟀다. 자유변 F 는
@@ -526,6 +538,42 @@ _A_GI_BEND = ("StepForge `bend_profile` 의 응답 — 주면 굽힘반경을 �
               "solve_prescribed_curvature 로 이어지는 체인을 안내한다. 굽힘이 여럿이면 "
               "**가장 작은 반경**을 고른다(거기가 응력이 가장 크다).")
 
+# 객체 인자의 칸마다 한 줄 뜻 — 같은 이름도 객체마다 뜻이 다르다(weibull.m 은 형상모수, growth.m 은
+# Paris 지수). 단위는 unit_system 을 따르고 "SI · SI_mm" 순서로 적는다. 긴 풀이는 인자 설명에 있다.
+_D_CRITERIA = {"max_abs_ns_offset_ratio": "|중립면 오프셋/두께| 상한",
+               "max_condition_number": "정규화 ABD 조건수 상한",
+               "max_coupling_ratio": "커플링 비 상한",
+               "min_quasi_isotropy_score": "준등방 점수 하한"}
+_D_FRACTURE_CRACK = {"applied_strain": "적용 변형률(무차원)", "gamma_target": "피보호층 Γ (J/m² · N/mm)",
+                     "gamma_interface": "계면 Γ", "gamma_next_layer": "이웃 보호층 Γ"}
+_D_RITZ_LOADS = {"Nx": "x 막하중(압축 양수)", "Ny": "y 막하중(압축 양수)", "Nxy": "면내 전단 막하중"}
+_D_SHEAR = {"Vx": "x 횡전단력(힘/길이)", "Vy": "y 횡전단력(힘/길이)"}
+_D_FRACTURE_EDGE = {"G_c": "단일 층간 인성 (J/m² · N/mm)", "G_Ic": "Mode I 층간 인성",
+                    "G_IIc": "Mode II 층간 인성", "eta": "BK 지수(기본 2)"}
+_D_DIFFUSION = {"D": "확산계수 (m²/s · mm²/s)", "M_inf": "포화 흡습률 [%M]",
+                "D0": "아레니우스 선지수", "Ed": "활성화 에너지 [J/mol]", "temperature_K": "온도 [K]"}
+_D_CORE = {"Ez": "두께방향 압축 탄성계수", "Gc": "코어 전단 탄성계수", "cell_size": "셀 크기(길이)",
+           "shear_strength": "코어 전단강도"}
+_D_ADHESIVE = {"G": "접착층 전단 탄성계수", "thickness": "접착층 두께", "shear_strength": "접착층 전단강도"}
+_D_CRACK = {"a": "균열 크기(반길이 · 반지름)", "geometry": "형상", "width": "판 폭(유한폭 형상)",
+            "thickness": "판 두께 B", "Y": "형상계수 직접 지정", "T": "T-응력 직접 지정"}
+_D_EVAL = {"r": "선단 거리(길이)", "theta_deg": "각도 [deg]"}
+_D_HARDENING = {"n": "경화지수", "I_n": "HRR 고유값(문헌 표)", "alpha": "Ramberg–Osgood α",
+                "eps_0": "기준 변형률"}
+_D_FLAW = {"a": "결함 크기(길이)", "geometry": "형상", "width": "판 폭(유한폭 형상)", "Y": "형상계수 직접 지정"}
+_D_WEIBULL = {"m": "형상모수", "sigma_0": "특성강도", "volume": "체적(비로만 쓴다)", "volume_0": "기준 체적"}
+_D_SCG = {"A": "성장 계수(길이/s)", "n": "응력부식 지수", "duration_s": "버틸 시간 [s]"}
+_D_ERR = {"G_I": "Mode I 에너지방출률", "G_II": "Mode II 에너지방출률"}
+_D_TOUGH = {"G_Ic": "Mode I 층간 인성", "G_IIc": "Mode II 층간 인성", "eta": "BK 지수(기본 1)"}
+_D_RCURVE = {"delta_G_bridging": "브리징 정상상태 몫", "bridging_length": "브리징 길이 척도",
+             "delta_a": "자란 길이"}
+_D_POWER_LAW = {"alpha": "G_I 항 지수", "beta": "G_II 항 지수"}
+_D_GROWTH = {"C": "Paris 계수", "m": "Paris 지수", "delta_K_th": "문턱 ΔK", "gamma": "Walker 지수"}
+_D_CYCLE = {"a_initial": "초기 균열 크기", "a_final": "끝 균열 크기", "geometry": "형상",
+            "width": "판 폭(유한폭 형상)", "Y": "형상계수 직접 지정"}
+_D_ROUGHNESS = {"hurst": "Hurst 지수", "sigma_0": "기준 거칠기", "length_ratio": "길이 비 L/L₀"}
+_D_GI_PANEL = {"Lx": "하중 방향 변", "Ly": "다른 변", "L1": "긴 변", "L2": "짧은 변"}
+
 def _guarded(fn, payload, **kwargs) -> dict:
     """모든 Tool의 공통 방어선 — 예외를 E501 envelope로 표준화 (stack trace 비노출, §11)."""
     try:
@@ -620,7 +668,7 @@ def compute_neutral_axis(
 @_tool
 def evaluate_laminate(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
-    criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS))] = None,
+    criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS, _D_CRITERIA))] = None,
 ) -> ENV.Envelope:
     """적층의 평가 지표(커플링 · 이방성 · 준등방 점수 · 중립면 오프셋 · 조건수)와 권고를 내고, criteria 를 주면 기준별 합격 여부를 판정한다.
 
@@ -675,7 +723,7 @@ def run_sensitivity_analysis(
 @_tool
 def batch_evaluate_laminates(
     laminates: Annotated[list[dict], Field(description=_A_LAMINATES, json_schema_extra=_laminates_schema)],
-    criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS))] = None,
+    criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS, _D_CRITERIA))] = None,
 ) -> ENV.Envelope:
     """적층안 여러 개(한 번에 최대 32개)를 일괄 평가해 케이스마다 핵심 지표 요약을 낸다.
 
@@ -696,7 +744,7 @@ def batch_evaluate_laminates(
 @_tool
 def generate_design_report(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
-    criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS))] = None,
+    criteria: Annotated[dict | None, Field(description=_A_CRITERIA, json_schema_extra=_keys(EVAL.CRITERIA_KEYS, _D_CRITERIA))] = None,
     language: Annotated[str, Field(description=_A_LANGUAGE,
                                     json_schema_extra=_enum(PIPE.REPORT_LANGUAGES))] = "ko",
 ) -> ENV.Envelope:
@@ -757,7 +805,7 @@ def homogenize_layer(
 def assess_crack_shielding(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     target_ply: Annotated[int, Field(description=_A_TARGET_PLY, json_schema_extra=_PLY_INDEX)],
-    fracture: Annotated[dict | None, Field(description=_A_FRACTURE_CRACK, json_schema_extra=_keys(PIPE.FRACTURE_CRACK_KEYS))] = None,
+    fracture: Annotated[dict | None, Field(description=_A_FRACTURE_CRACK, json_schema_extra=_keys(PIPE.FRACTURE_CRACK_KEYS, _D_FRACTURE_CRACK))] = None,
 ) -> ENV.Envelope:
     """얇은 취성 피보호층(target_ply)의 터널 크랙 발생 문턱과 이웃 보호층의 차폐 · 계면 편향 경향을 폐형해로 평가한다.
 
@@ -826,7 +874,7 @@ def compute_buckling(
     applied_Nx: Annotated[float | None, Field(description=_A_APPLIED_NX, json_schema_extra=_POSITIVE)] = None,
     boundary: Annotated[str, Field(description=_A_BOUNDARY,
                                     json_schema_extra=_enum(_BOUNDARY_VALUES))] = "simply_supported",
-    loads: Annotated[dict | None, Field(description=_A_RITZ_LOADS, json_schema_extra=_keys(PIPE.RITZ_LOAD_KEYS, closed=True))] = None,
+    loads: Annotated[dict | None, Field(description=_A_RITZ_LOADS, json_schema_extra=_keys(PIPE.RITZ_LOAD_KEYS, _D_RITZ_LOADS, closed=True))] = None,
 ) -> ENV.Envelope:
     """직교이방 판의 좌굴 임계하중을 계산한다 — 2축 압축은 폐형해 · 1항 Ritz 로, 전단이 낀 조합하중은 다항 Ritz 로 푼다.
 
@@ -898,7 +946,7 @@ def run_progressive_failure(
 @_tool
 def compute_interlaminar_stresses(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
-    shear: Annotated[dict, Field(description=_A_SHEAR_REQ, json_schema_extra=_keys(("Vx", "Vy")))],
+    shear: Annotated[dict, Field(description=_A_SHEAR_REQ, json_schema_extra=_keys(("Vx", "Vy"), _D_SHEAR))],
     detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL,
                                   json_schema_extra=_enum(PIPE.DETAIL_MODES_AUTO_FULL))] = "auto",
 ) -> ENV.Envelope:
@@ -1022,7 +1070,7 @@ def solve_nonlinear_shear_response(
 def assess_free_edge_delamination(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ, json_schema_extra=_LOADS_NM)],
-    fracture: Annotated[dict | None, Field(description=_A_FRACTURE_EDGE, json_schema_extra=_keys(PIPE.FRACTURE_EDGE_KEYS, closed=True))] = None,
+    fracture: Annotated[dict | None, Field(description=_A_FRACTURE_EDGE, json_schema_extra=_keys(PIPE.FRACTURE_EDGE_KEYS, _D_FRACTURE_EDGE, closed=True))] = None,
 ) -> ENV.Envelope:
     """면내 하중을 받는 적층의 자유 가장자리 박리 구동력을 계산한다 — 면내 강도로는 안전한데 가장자리에서 먼저 뜯기는 경우를 잡는다.
 
@@ -1071,7 +1119,7 @@ def derive_lamina_from_constituents(
 @_tool
 def compute_moisture_uptake(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
-    diffusion: Annotated[dict, Field(description=_A_DIFFUSION, json_schema_extra=_keys(PIPE.DIFFUSION_KEYS))],
+    diffusion: Annotated[dict, Field(description=_A_DIFFUSION, json_schema_extra=_keys(PIPE.DIFFUSION_KEYS, _D_DIFFUSION))],
     time_s: Annotated[float | None, Field(description=_A_TIME_S, json_schema_extra=_range(minimum=0))] = None,
     mode: Annotated[str, Field(description=_A_MOISTURE_MODE,
                                 json_schema_extra=_enum(PIPE.MOISTURE_MODES))] = "absorption",
@@ -1185,9 +1233,9 @@ def solve_required_thickness_scale(
 @_tool
 def assess_sandwich_local_failure(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
-    core: Annotated[dict, Field(description=_A_CORE, json_schema_extra=_keys(PIPE.CORE_KEYS, closed=True))],
+    core: Annotated[dict, Field(description=_A_CORE, json_schema_extra=_keys(PIPE.CORE_KEYS, _D_CORE, closed=True))],
     applied: Annotated[dict | None, Field(description=_A_APPLIED, json_schema_extra=_LOADS_NM)] = None,
-    shear: Annotated[dict | None, Field(description=_A_SHEAR_OPT, json_schema_extra=_keys(("Vx", "Vy")))] = None,
+    shear: Annotated[dict | None, Field(description=_A_SHEAR_OPT, json_schema_extra=_keys(("Vx", "Vy"), _D_SHEAR))] = None,
     core_ply: Annotated[int | None, Field(description=_A_CORE_PLY, json_schema_extra=_CORE_INDEX)] = None,
 ) -> ENV.Envelope:
     """샌드위치 패널의 국부 파손 셋 — 면재 주름 · 셀 내 딤플링 · 코어 전단 — 을 대수식으로 판정한다.
@@ -1247,7 +1295,7 @@ def homogenize_patterned_layer(
 @_tool
 def assess_bonded_lap_joint(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
-    adhesive: Annotated[dict, Field(description=_A_ADHESIVE, json_schema_extra=_keys(PIPE.ADHESIVE_KEYS, closed=True))],
+    adhesive: Annotated[dict, Field(description=_A_ADHESIVE, json_schema_extra=_keys(PIPE.ADHESIVE_KEYS, _D_ADHESIVE, closed=True))],
     overlap: Annotated[float, Field(description=_A_OVERLAP, json_schema_extra=_POSITIVE)],
     load: Annotated[float, Field(description=_A_LOAD_LJ, json_schema_extra=_POSITIVE)],
     laminate_2: Annotated[dict | None, Field(description=_A_LAMINATE_2, json_schema_extra=_laminate_schema)] = None,
@@ -1341,12 +1389,12 @@ def get_reference_cases(
 def assess_crack_tip_field(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     ply: Annotated[int, Field(description=_A_CT_PLY, json_schema_extra=_PLY_INDEX)],
-    crack: Annotated[dict, Field(description=_A_CT_CRACK, json_schema_extra=_keys(PIPE.CRACK_KEYS))],
+    crack: Annotated[dict, Field(description=_A_CT_CRACK, json_schema_extra=_keys(PIPE.CRACK_KEYS, _D_CRACK))],
     applied_stress: Annotated[float, Field(description=_A_CT_STRESS)],
     applied_shear: Annotated[float | None, Field(description=_A_CT_SHEAR)] = None,
-    evaluate_at: Annotated[dict | None, Field(description=_A_CT_EVAL, json_schema_extra=_keys(("r", "theta_deg")))] = None,
+    evaluate_at: Annotated[dict | None, Field(description=_A_CT_EVAL, json_schema_extra=_keys(("r", "theta_deg"), _D_EVAL))] = None,
     fracture: Annotated[dict | None, Field(description=_A_CT_FRACTURE, json_schema_extra=_K_IC)] = None,
-    hardening: Annotated[dict | None, Field(description=_A_CT_HARDENING, json_schema_extra=_keys(PIPE.HARDENING_KEYS))] = None,
+    hardening: Annotated[dict | None, Field(description=_A_CT_HARDENING, json_schema_extra=_keys(PIPE.HARDENING_KEYS, _D_HARDENING))] = None,
 ) -> ENV.Envelope:
     """등방 ply 의 균열선단 장을 폐형해로 계산한다 — 응력확대계수 K, T-응력, J, 소성역 · CTOD 와 LEFM 적용 가능성.
 
@@ -1373,9 +1421,9 @@ def assess_brittle_fracture(
     ply: Annotated[int, Field(description=_A_BR_PLY, json_schema_extra=_PLY_INDEX)],
     fracture: Annotated[dict, Field(description=_A_BR_FRACTURE, json_schema_extra=_K_IC)],
     applied_stress: Annotated[float | None, Field(description=_A_BR_STRESS)] = None,
-    flaw: Annotated[dict | None, Field(description=_A_BR_FLAW, json_schema_extra=_keys(PIPE.FLAW_KEYS))] = None,
-    weibull: Annotated[dict | None, Field(description=_A_BR_WEIBULL, json_schema_extra=_keys(PIPE.WEIBULL_KEYS))] = None,
-    slow_crack_growth: Annotated[dict | None, Field(description=_A_BR_SCG, json_schema_extra=_keys(PIPE.SCG_KEYS))] = None,
+    flaw: Annotated[dict | None, Field(description=_A_BR_FLAW, json_schema_extra=_keys(PIPE.FLAW_KEYS, _D_FLAW))] = None,
+    weibull: Annotated[dict | None, Field(description=_A_BR_WEIBULL, json_schema_extra=_keys(PIPE.WEIBULL_KEYS, _D_WEIBULL))] = None,
+    slow_crack_growth: Annotated[dict | None, Field(description=_A_BR_SCG, json_schema_extra=_keys(PIPE.SCG_KEYS, _D_SCG))] = None,
 ) -> ENV.Envelope:
     """취성 등방 층(유리 · 세라믹 · 수지)의 파괴를 셋으로 답한다 — 임계 결함크기, Weibull 산포, 느린 균열성장 수명.
 
@@ -1399,11 +1447,11 @@ def assess_brittle_fracture(
 def assess_interface_crack(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     interface: Annotated[int, Field(description=_A_IC_INTERFACE, json_schema_extra=_INTERFACE_INDEX)],
-    energy_release: Annotated[dict | None, Field(description=_A_IC_ERR, json_schema_extra=_keys(PIPE.ERR_KEYS))] = None,
-    toughness: Annotated[dict | None, Field(description=_A_IC_TOUGH, json_schema_extra=_keys(PIPE.TOUGH_KEYS))] = None,
+    energy_release: Annotated[dict | None, Field(description=_A_IC_ERR, json_schema_extra=_keys(PIPE.ERR_KEYS, _D_ERR))] = None,
+    toughness: Annotated[dict | None, Field(description=_A_IC_TOUGH, json_schema_extra=_keys(PIPE.TOUGH_KEYS, _D_TOUGH))] = None,
     reference_length: Annotated[float | None, Field(description=_A_IC_REFLEN, json_schema_extra=_POSITIVE)] = None,
-    r_curve: Annotated[dict | None, Field(description=_A_IC_RCURVE, json_schema_extra=_keys(PIPE.RCURVE_KEYS))] = None,
-    power_law: Annotated[dict | None, Field(description=_A_IC_POWERLAW, json_schema_extra=_keys(PIPE.POWER_LAW_KEYS))] = None,
+    r_curve: Annotated[dict | None, Field(description=_A_IC_RCURVE, json_schema_extra=_keys(PIPE.RCURVE_KEYS, _D_RCURVE))] = None,
+    power_law: Annotated[dict | None, Field(description=_A_IC_POWERLAW, json_schema_extra=_keys(PIPE.POWER_LAW_KEYS, _D_POWER_LAW))] = None,
 ) -> ENV.Envelope:
     """복합재 · 이종 계면 균열을 계산한다 — 직교이방 선단의 G, 계면의 진동 특이성, 혼합모드 판정, R-곡선.
 
@@ -1428,11 +1476,11 @@ def assess_crack_growth_rate(
     laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     ply: Annotated[int, Field(description=_A_CG_PLY, json_schema_extra=_PLY_INDEX)],
     delta_stress: Annotated[float, Field(description=_A_CG_DSTRESS, json_schema_extra=_POSITIVE)],
-    growth: Annotated[dict | None, Field(description=_A_CG_GROWTH, json_schema_extra=_keys(PIPE.GROWTH_KEYS))] = None,
-    cycle: Annotated[dict | None, Field(description=_A_CG_CYCLE, json_schema_extra=_keys(PIPE.CYCLE_KEYS))] = None,
+    growth: Annotated[dict | None, Field(description=_A_CG_GROWTH, json_schema_extra=_keys(PIPE.GROWTH_KEYS, _D_GROWTH))] = None,
+    cycle: Annotated[dict | None, Field(description=_A_CG_CYCLE, json_schema_extra=_keys(PIPE.CYCLE_KEYS, _D_CYCLE))] = None,
     stress_ratio: Annotated[float, Field(description=_A_CG_R, json_schema_extra=_range(exclusive_minimum=-1, exclusive_maximum=1))] = 0.0,
     fracture: Annotated[dict | None, Field(description=_A_CG_FRACTURE, json_schema_extra=_K_IC)] = None,
-    roughness: Annotated[dict | None, Field(description=_A_CG_ROUGH, json_schema_extra=_keys(PIPE.ROUGHNESS_KEYS))] = None,
+    roughness: Annotated[dict | None, Field(description=_A_CG_ROUGH, json_schema_extra=_keys(PIPE.ROUGHNESS_KEYS, _D_ROUGHNESS))] = None,
 ) -> ENV.Envelope:
     """초기 결함에서 반복 하중으로 자라는 균열의 성장 속도와 반복수를 Paris 식 da/dN = C(ΔK)^m 으로 계산한다 — 결과는 전부 시험 피팅 상수에 종속이다.
 
@@ -1456,7 +1504,7 @@ def build_laminate_from_geometry(
     stackup: Annotated[dict, Field(description=_A_GI_STACKUP)],
     materials: Annotated[dict | None, Field(description=_A_GI_MATERIALS, json_schema_extra=_MATERIAL_MAP)] = None,
     angles: Annotated[list | None, Field(description=_A_GI_ANGLES, json_schema_extra=_ANGLES)] = None,
-    panel: Annotated[dict | None, Field(description=_A_GI_PANEL, json_schema_extra=_keys(("Lx", "Ly", "L1", "L2")))] = None,
+    panel: Annotated[dict | None, Field(description=_A_GI_PANEL, json_schema_extra=_keys(("Lx", "Ly", "L1", "L2"), _D_GI_PANEL))] = None,
     bend: Annotated[dict | None, Field(description=_A_GI_BEND)] = None,
     load_axis: Annotated[str | None, Field(description=_A_GI_LOADAXIS,
                                               json_schema_extra=_enum(("L1", "L2")))] = None,

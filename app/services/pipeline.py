@@ -399,6 +399,8 @@ def run_batch(laminates, criteria: dict | None = None, include_debug: bool = Fal
                          warnings=[], payload=hash_payload, include_debug=include_debug, t0=t0)
 
     results = []
+    criteria_notes = ([{"criterion": k, "note": n} for k, n in EVAL.criteria_issues(criteria).items()]
+                      if isinstance(criteria, dict) else [])
     for i, one in enumerate(laminates):
         if time.perf_counter() - t0 > config.COMPUTE_TIMEOUT_S:
             return ENV.build(data=None, errors=[item("E500")], warnings=[],
@@ -419,11 +421,19 @@ def run_batch(laminates, criteria: dict | None = None, include_debug: bool = Fal
             })
             if criteria:
                 pf = env["data"]["evaluation"].get("pass_fail", [])
-                row["pass_all"] = all(r["pass"] is True for r in pf if r["pass"] is not None) if pf else None
+                # 판정 못 한 기준을 건너뛰면 빈 집합이 합격이 된다 — 불합격 하나면 False,
+                # 판정 못 한 것이 있으면 None(그 목록과 함께), 전부 합격일 때만 True
+                passes = [r["pass"] for r in pf]
+                row["pass_all"] = (False if False in passes else
+                                   None if (None in passes or not passes) else True)
+                if None in passes:
+                    row["undetermined"] = [r["criterion"] for r in pf if r["pass"] is None]
         results.append(row)
 
     n_ok = sum(1 for r in results if not r["error_codes"])
     data = {"results": results, "n_total": len(results), "n_ok": n_ok, "n_error": len(results) - n_ok}
+    if criteria_notes:
+        data["criteria_notes"] = criteria_notes        # 모든 행에 같은 것 — 모르는 키 · 숫자 아닌 한도
     us0 = laminates[0].get("unit_system") if isinstance(laminates[0], dict) else None
     return ENV.build(data=data, errors=[], warnings=[], payload=hash_payload,
                      unit_system=us0 if us0 in units.SUPPORTED_UNIT_SYSTEMS else None,
@@ -499,7 +509,9 @@ def run_report(payload, criteria: dict | None = None, language: str = "ko",
     if d["evaluation"].get("pass_fail"):
         lines += ["", "| criterion | limit | actual | pass |", "|---|---|---|---|"]
         for r in d["evaluation"]["pass_fail"]:
-            lines.append(f"| {r['criterion']} | {r['limit']} | {r['actual']} | {r['pass']} |")
+            verdict = r["pass"] if r["pass"] is not None else f"— ({r.get('note', '판정하지 못했습니다')})"
+            actual = r["actual"] if r["actual"] is not None else "—"
+            lines.append(f"| {r['criterion']} | {r['limit']} | {actual} | {verdict} |")
     if d["evaluation"]["recommendations"]:
         lines += ["", f"## {L['rec']}", ""] + [f"- {r}" for r in d["evaluation"]["recommendations"]]
     if env["warnings"]:

@@ -734,8 +734,8 @@ def batch_evaluate_laminates(
     32개를 넘기면 거절하니 나눠서 부른다.
 
     응답 data 는 results[](index · name · status · error_codes · warning_codes · coupling_ratio ·
-    quasi_isotropy_score · ns_offset_ratio · is_symmetric_stack, criteria 를 주면 pass_all)와 n_total ·
-    n_ok · n_error 를 담는다.
+    quasi_isotropy_score · ns_offset_ratio · is_symmetric_stack, criteria 를 주면 pass_all — 판정 못 한 기준이
+    있으면 None 과 undetermined)와 n_total · n_ok · n_error, 모르는 기준 키는 criteria_notes 를 담는다.
     """
     try:
         return PIPE.run_batch(laminates, criteria=criteria)

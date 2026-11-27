@@ -108,6 +108,32 @@ def test_batch_mixed_results_with_criteria():
     assert d["results"][2]["error_codes"] == ["E102"]
 
 
+
+@pytest.mark.parametrize("criteria", [{"max_couplng_ratio": 0.01},          # 오타 키
+                                      {"max_coupling_ratio": "0.01"},       # 숫자 아닌 한도
+                                      {"max_coupling_ratio": 0.9, "bogus": 1.0}])
+def test_batch_does_not_pass_what_it_could_not_judge(criteria):
+    """판정 못 한 기준을 건너뛰고 나머지만 보면 빈 집합이 합격이 된다 — [0/90](커플링 0.77)이
+    {"max_couplng_ratio": 0.01} 로 pass_all: true 였다. 판정 못 한 것이 있으면 None 과 그 목록."""
+    row = srv.batch_evaluate_laminates([lam([0, 90])], criteria=criteria)["data"]["results"][0]
+    assert row["pass_all"] is None
+    assert row["undetermined"] and set(row["undetermined"]) <= set(criteria)
+
+
+def test_batch_still_fails_and_passes_what_it_can_judge():
+    rows = srv.batch_evaluate_laminates([lam([0, 90]), lam([0, 90, 90, 0])],
+                                        criteria={"max_coupling_ratio": 0.05, "bogus": 1.0})["data"]
+    assert rows["results"][0]["pass_all"] is False          # 판정한 것 하나라도 불합격이면 불합격
+    assert rows["results"][1]["pass_all"] is None           # 합격 하나 + 판정 못 함 하나
+    assert [n["criterion"] for n in rows["criteria_notes"]] == ["bogus"]
+
+
+def test_unjudged_criteria_say_why_in_evaluate_and_report():
+    pf = srv.evaluate_laminate(lam([0, 90]), criteria={"max_coupling_ratio": "0.01"})["data"]["evaluation"]["pass_fail"]
+    assert pf[0]["pass"] is None and "숫자" in pf[0]["note"]
+    md = srv.generate_design_report(lam([0, 90]), criteria={"max_couplng_ratio": 0.01})["data"]["report_markdown"]
+    assert "지원하지 않는 기준" in md and "| None | None |" not in md
+
 def test_batch_limits_and_timeout(monkeypatch):
     assert srv.batch_evaluate_laminates([])["errors"][0]["code"] == "E100"
     too_many = [lam([0]) for _ in range(config.MAX_BATCH + 1)]

@@ -128,16 +128,33 @@ _CRITERIA_DEFS = {
 CRITERIA_KEYS = tuple(sorted(_CRITERIA_DEFS))
 
 
-def evaluate_criteria(idx: dict, criteria: dict) -> list[dict]:
-    """사용자 기준 대비 pass/fail. 지원 키는 _CRITERIA_DEFS (계획서 §6.3 evaluate_laminate)."""
-    out = []
+def criteria_issues(criteria: dict) -> dict[str, str]:
+    """적층과 무관하게 판정할 수 없는 기준과 그 까닭 — 모르는 키 · 숫자 아닌 한도."""
+    out = {}
     for key, limit in criteria.items():
         if key not in _CRITERIA_DEFS:
-            out.append({"criterion": key, "limit": limit, "actual": None, "pass": None,
-                        "note": f"지원하지 않는 기준입니다. 지원 목록: {sorted(_CRITERIA_DEFS)}"})
-            continue
-        idx_key, fn = _CRITERIA_DEFS[key]
-        actual = idx[idx_key]["value"]
-        ok = None if actual is None or not isinstance(limit, (int, float)) else bool(fn(actual, float(limit)))
-        out.append({"criterion": key, "limit": limit, "actual": actual, "pass": ok})
+            out[key] = f"지원하지 않는 기준입니다. 지원 목록: {sorted(_CRITERIA_DEFS)}"
+        elif not isinstance(limit, (int, float)) or isinstance(limit, bool):
+            out[key] = "limit 은 숫자여야 합니다 — 판정하지 못했습니다"
+    return out
+
+
+def evaluate_criteria(idx: dict, criteria: dict) -> list[dict]:
+    """사용자 기준 대비 pass/fail. 지원 키는 _CRITERIA_DEFS (계획서 §6.3 evaluate_laminate).
+
+    판정하지 못한 기준은 pass 를 None 으로 두고 까닭(note)을 단다 — 건너뛰면 남은 것만으로
+    합격이 된다.
+    """
+    issues = criteria_issues(criteria)
+    out = []
+    for key, limit in criteria.items():
+        actual = idx[_CRITERIA_DEFS[key][0]]["value"] if key in _CRITERIA_DEFS else None
+        row = {"criterion": key, "limit": limit, "actual": actual}
+        if key in issues:
+            row.update({"pass": None, "note": issues[key]})
+        elif actual is None:
+            row.update({"pass": None, "note": "이 적층에서 지표가 정의되지 않아(W402) 판정하지 못했습니다"})
+        else:
+            row["pass"] = bool(_CRITERIA_DEFS[key][1](actual, float(limit)))
+        out.append(row)
     return out

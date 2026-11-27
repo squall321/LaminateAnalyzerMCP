@@ -491,3 +491,9 @@
       **해제 조건: hwaxportal-87 이 cae00 수령을 알릴 때.** 그때까지 main push(문서 포함)와 Drive
       올리기를 하지 않는다. 보류를 걸 때 origin/main 은 `b9c143c` 였고, 로컬에 안 올린 문서
       커밋이 쌓여 있다(4차 보류 · 해제 기록 — 다음 실을 변경과 함께 올린다)
+- [x] **MCP stateless (포털 mcp-modernize 1단계, 2026-11-27 사용자 결정)** — `FastMCP(..., stateless_http=True)`.
+      바꾸기 전에 서버 → 클라이언트 채널(elicitation · sampling · list_changed · roots, 그리고 진행 ·
+      로그 알림)을 원천에서 찾았다 — **0건**. 세션 id 를 내지 않고 initialize 없이 tools/list ·
+      tools/call 이 따로 선다(시험 셋, 옛 코드로 셋 다 실패) · 전체 1280 통과 · 0.31.1
+- [ ] 위 커밋 push — 사용자 확인과 cae00 5차 동결 해제(hwaxportal-87)를 기다린다. 올린 뒤 커밋 · SIF
+      내용 해시 · 캐시 열쇠를 hwaxportal-71 · 87 둘에 알린다(SIF 숫자는 허브 쪽이 안다)

@@ -2,9 +2,12 @@
 # 주의: StreamableHTTPSessionManager는 프로세스당 1회만 run() 가능 → TestClient(lifespan)를 모듈 공유.
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
+from app import config
 from app.main import app
 
 
@@ -21,19 +24,54 @@ def test_health_endpoint(client):
     assert body["status"] == "ok" and body["mcp_endpoint"] == "/mcp"
 
 
+_MCP_HEADERS = {"Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream"}
+
+
+def _rpc(client, rid, method, params=None):
+    """JSON-RPC 한 번 — 응답은 SSE(`data: {…}`) 한 줄이다."""
+    r = client.post("/mcp", headers=_MCP_HEADERS,
+                    json={"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}})
+    assert r.status_code == 200, r.text
+    data = [ln[5:].strip() for ln in r.text.splitlines() if ln.startswith("data:")]
+    return r, json.loads(data[-1])
+
+
 def test_mcp_streamable_http_initialize(client):
-    r = client.post(
-        "/mcp",
-        headers={"Content-Type": "application/json",
-                 "Accept": "application/json, text/event-stream"},
-        json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
-              "params": {"protocolVersion": "2025-03-26",
-                         "capabilities": {},
-                         "clientInfo": {"name": "smoke", "version": "0"}}},
-    )
-    assert r.status_code == 200
-    assert "mcp-session-id" in {k.lower() for k in r.headers.keys()}
-    assert "laminate-analyzer" in r.text
+    r, body = _rpc(client, 1, "initialize",
+                   {"protocolVersion": "2025-03-26", "capabilities": {},
+                    "clientInfo": {"name": "smoke", "version": "0"}})
+    assert body["result"]["serverInfo"]["name"] == "laminate-analyzer"
+    # **stateless** — 세션을 만들지 않으므로 세션 id 를 내주지 않는다(2026-11-27)
+    assert "mcp-session-id" not in {k.lower() for k in r.headers.keys()}
+
+
+def test_mcp_requests_stand_alone_without_a_session(client):
+    """stateless 의 뜻 — initialize 도 세션 id 도 없이 요청 하나만으로 답한다.
+
+    허브가 인스턴스를 바꾸거나 여럿 띄워도 진행 중인 대화가 끊기지 않는다.
+    """
+    _, listed = _rpc(client, 2, "tools/list")
+    names = {t["name"] for t in listed["result"]["tools"]}
+    assert "analyze_laminate" in names and len(names) == 43
+    _, called = _rpc(client, 3, "tools/call", {"name": "get_server_info", "arguments": {}})
+    info = json.loads(called["result"]["content"][0]["text"])
+    assert info["server_version"] == config.SERVER_VERSION
+
+
+def test_server_is_stateless_and_never_calls_the_client():
+    """stateless 에서는 서버 → 클라이언트 채널이 버려진다 — 그 호출이 원천에 생기면 조용히
+    안 먹히는 기능이 된다. 계산은 인자만으로 끝나야 한다."""
+    import pathlib
+    import re
+    from app.mcp_server import mcp
+    assert mcp.settings.stateless_http is True
+    pat = re.compile(r"\.elicit\(|create_message|list_roots|list_changed|report_progress"
+                     r"|send_log_message|\bctx\.|request_context")
+    hits = [f"{p}:{i}" for p in pathlib.Path("app").rglob("*.py")
+            for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+            if pat.search(line) and not line.lstrip().startswith("#")]
+    assert hits == []
 
 
 # ── REST 표면 (MCP와 동일 계산·envelope, 도구 레지스트리 단일 소스) ────────

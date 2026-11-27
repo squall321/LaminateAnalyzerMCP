@@ -1,7 +1,7 @@
 schema_version: 2
 id: laminate_analyzer_mcp
 name: Laminate Analyzer MCP
-version: 0.31.0
+version: 0.31.1
 owner: cae-automation
 status: beta
 app_type: web_app
@@ -13,7 +13,8 @@ description: |
   동일 입력이면 **같은 빌드 안에서** 바이트 단위로 동일한 응답을 보장한다(payload_hash 추적 —
   해시는 입력을 해싱하므로 빌드와 무관하다). 빌드가 다르면 고유값 분해 경로의 마지막 자리가
   갈릴 수 있다(BLAS 구현 차 — 실측 상대차 1e-16~7e-12).
-  - 두 표면: MCP(/apps/laminate_analyzer_mcp/mcp, streamable HTTP)와
+  - 두 표면: MCP(/apps/laminate_analyzer_mcp/mcp, streamable HTTP · **stateless** — 세션 id 를 내지
+    않고 요청마다 따로 선다. 서버 → 클라이언트 채널은 쓰지 않는다, 0.31.1)와
     REST(/apps/laminate_analyzer_mcp/api/v1/tools — 목록·스키마·실행, OpenAPI /docs).
     같은 계산·검증·envelope를 쓰므로 MCP 클라이언트 없는 소비자도 동일 결과를 얻는다.
     **도구 표지(readOnlyHint 등)도 두 표면이 같게 낸다** — REST 가 빼 두어 REST 소비자가

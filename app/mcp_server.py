@@ -1518,9 +1518,9 @@ def build_laminate_from_geometry(
     bend_profile 응답을 bend 로 주면 solve_prescribed_curvature 로 잇는 길을 안내한다.
 
     응답 data 는 ready, laminate(ready 일 때만), panel{Lx, Ly}, panel_resolution, missing[](무엇을 어디서 받아 올지
-    — where), geometry_notes, thickness_check, usage 를 담는다. ready: true 면 laminate 와 panel 을 다른 도구에
-    그대로 넣는다. 외곽 치수가 {"L1": √면적} 뿐이면 종횡비를 잃고 오차 방향이 도구마다 반대가 된다(좌굴은 보수적, 순응층 판정은 비보수) — 실제 치수를 알면
-    panel 로 준다.
+    — where), geometry_notes, thickness_check, usage 를 담는다. ready: true 는 입력 검증까지 지난 것이라 laminate 와
+    panel 을 다른 도구에 그대로 넣는다. 외곽 치수가 {"L1": √면적} 뿐이면 종횡비를 잃고 오차 방향이 도구마다 반대가 된다(좌굴은 보수적, 순응층 판정은 비보수)
+    — 실제 치수를 알면 panel 로 준다.
     """
     return _guarded(PIPE.run_geometry_intake, stackup, materials=materials,
                     angles=angles, panel=panel, bend=bend, load_axis=load_axis)

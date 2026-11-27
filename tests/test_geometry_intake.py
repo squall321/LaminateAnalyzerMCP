@@ -65,6 +65,24 @@ def _named(name="AL6061", n=3):
     return s
 
 
+
+def test_ready_is_a_promise_that_the_laminate_validates():
+    """다 채웠어도 물성이 틀리면 다음 도구가 E 코드로 거절한다 — ready 는 검증까지 지난 약속이다."""
+    env = srv.build_laminate_from_geometry(_named(), materials={"AL6061": dict(AL, nu=0.6)})
+    d = env["data"]
+    assert d["ready"] is False and d["laminate"] is None        # 반쯤 맞는 laminate 를 내보내지 않는다
+    m = next(x for x in d["missing"] if x["what"] == "valid_laminate")
+    assert m["errors"][0]["code"] == "E201" and "materials" in m["where"]
+    assert srv.build_laminate_from_geometry(_named(), materials={"AL6061": AL})["data"]["ready"] is True
+
+
+def test_validation_warnings_surface_at_intake():
+    """SI_mm 에 밀도를 kg/m³ 로 넣으면 다음 도구에서야 보일 W110 을 여기서 낸다."""
+    env = srv.build_laminate_from_geometry(_named(), materials={"AL6061": dict(AL, rho=2700.0)})
+    assert env["data"]["ready"] is True
+    assert any(w["code"] == "W110" and w.get("field", "").endswith("material.rho")
+               for w in env["warnings"])
+
 # ── ① 거절이 먼저다 ─────────────────────────────────────────────────────────
 
 def test_missing_material_properties_refuses():

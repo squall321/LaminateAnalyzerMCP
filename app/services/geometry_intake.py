@@ -362,8 +362,23 @@ def build(stackup: dict, materials: dict | None = None,
                 f"{len(big)}개다 — 붙어 있다고 보기 어렵다(접착층이 빠졌을 수 있다)")
 
     if not out["missing"] and laminae and len(laminae) == len(layers):
-        out["laminate"] = {"unit_system": unit, "laminae": laminae}
-        out["ready"] = True
+        lam = {"unit_system": unit, "laminae": laminae}
+        # 다 채웠어도 값이 틀리면(nu 0.6 · 단위계 없음 등) 다음 도구가 E 코드로 거절한다 —
+        # ready 는 그 검증까지 지난 약속이다. 경고(W110 등)도 여기서 미리 보인다.
+        from app.services import validation as VAL
+        _si, errs, warns = VAL.validate_and_convert(lam)
+        out["validation_warnings"] = warns
+        if errs:
+            out["missing"].append({
+                "what": "valid_laminate",
+                "why": "조립한 laminate 가 입력 검증을 통과하지 못했다 — " + "; ".join(
+                    f"{e['code']} {e['message']}" for e in errs[:3]),
+                "errors": errs,
+                "where": "materials(또는 angles · 형상의 두께 · 단위계)의 그 값을 고쳐 다시 부른다",
+            })
+        else:
+            out["laminate"] = lam
+            out["ready"] = True
     return out
 
 

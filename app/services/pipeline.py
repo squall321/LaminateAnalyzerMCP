@@ -6368,6 +6368,7 @@ def run_geometry_intake(stackup, materials=None, angles=None, panel=None, bend=N
                                 f"도구는 panel 이 필수이고, 강도 도구는 panel 이 없으면 "
                                 f"governing_mode 를 내지 못한다"))
 
+    warn.extend(res.get("validation_warnings", []))
     for m in res.get("missing", []):
         warn.append(item("W120", field=m.get("what"),
                          detail=f"{m.get('why')} — {m.get('where')}"))

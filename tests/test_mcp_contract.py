@@ -128,3 +128,49 @@ def test_corrected_descriptions_state_the_servers_range():
     assert "1 이하" in vf["description"]
     n_modes = TOOLS["compute_natural_frequencies"].parameters["properties"]["n_modes"]
     assert str(PIPE.MAX_FREQ_MODES) in n_modes["description"]
+
+
+# ── C5 구조 있는 객체 — laminate 는 얕은 스키마, 칸 전체는 get_server_info ─────────
+from app import schemas as SC  # noqa: E402
+
+
+def test_laminate_arguments_advertise_a_shallow_structure():
+    lam_args = [(n, s) for n, a, s in _args() if a == "laminate"]
+    assert len(lam_args) == 36
+    for name, schema in lam_args:
+        assert schema["required"] == ["unit_system", "laminae"], name
+        assert schema["additionalProperties"] is False            # 서버도 모르는 칸을 받지 않는다
+        assert schema["properties"]["unit_system"]["enum"] == ["SI", "SI_mm"]
+        ply = schema["properties"]["laminae"]["items"]
+        assert ply["required"] == ["thickness", "angle_deg", "material"]
+        assert ply["properties"]["material"]["properties"]["type"]["enum"] == [
+            "isotropic", "orthotropic_2d"]
+    batch = TOOLS["batch_evaluate_laminates"].parameters["properties"]["laminates"]
+    assert batch["items"]["required"] == ["unit_system", "laminae"]
+
+
+def test_shallow_schema_keeps_the_tool_list_small():
+    """9 KB 모델을 36번 실으면 tools/list 가 약 394 KB 였다 — 얕은 꼴은 하나 1.6 KB 안이다."""
+    sizes = [len(json.dumps(s, ensure_ascii=False)) for _, a, s in _args() if a == "laminate"]
+    assert max(sizes) < 1600
+    total = sum(len(json.dumps(t.parameters, ensure_ascii=False)) + len(t.description or "")
+                for t in TOOLS.values())
+    assert total < 130_000
+
+
+def test_full_laminate_schema_is_one_call_away():
+    info = srv.get_server_info()
+    assert info["input_schemas"]["laminate"] == SC.Laminate.model_json_schema()
+    assert all("input_schemas.laminate" in s["description"] for _, a, s in _args() if a == "laminate")
+
+
+@pytest.mark.parametrize("laminate,code", [
+    ({"unit_system": "SI_mm", "laminae": []}, "E102"),
+    ({"unit_system": "SI_mm", "laminae": [{"thickness": 0.1, "angle_deg": 0.0,
+                                           "material": {"type": "isotropic", "E": 70000.0,
+                                                        "nu": 0.3}}],
+      "colour": "red"}, "E100"),
+])
+def test_laminates_outside_the_shallow_schema_still_get_the_servers_error(laminate, code):
+    env = _call("compute_abd_matrix", {"laminate": laminate})
+    assert env["data"] is None and env["errors"][0]["code"] == code

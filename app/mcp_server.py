@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from itertools import product
-from typing import Annotated
+from typing import Annotated, get_args
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
@@ -10,6 +10,7 @@ from pydantic import Field
 from mcp.types import ToolAnnotations
 
 from app import config, units
+from app import schemas as SC
 from app.errors import CATALOG, item
 from app.services import envelope as ENV
 from app.services import pipeline as PIPE
@@ -98,6 +99,57 @@ _INTERFACE_INDEX = _range(minimum=0, maximum=config.MAX_PLIES - 2)  # 0 ≤ k < 
 _CORE_INDEX = _range(minimum=1, maximum=config.MAX_PLIES - 2)       # 안쪽 ply 만(0 < k < n − 1)
 
 
+def _literal_values(model, field: str) -> list:
+    return list(get_args(model.model_fields[field].annotation))
+
+
+# laminate 의 얕은 스키마(포털 계약 C5) — 맨 위 칸과 ply 칸의 이름 · 형 · 한 줄 뜻만 싣는다.
+# 9 KB 인 pydantic 모델을 laminate 를 받는 도구 36개에 그대로 실으면 tools/list 가 약 70 KB →
+# 394 KB 가 된다(게이트웨이 2,000 도구 속에서는 그것이 곧 모델의 문맥이다). 선택 칸 전체는
+# get_server_info 의 input_schemas.laminate 가 낸다. 값은 모델과 상수에서 읽는다.
+_LAMINATE_SHALLOW = {
+    "type": "object",
+    "required": ["unit_system", "laminae"],
+    "additionalProperties": False,
+    "properties": {
+        "unit_system": {"type": "string", "enum": list(units.SUPPORTED_UNIT_SYSTEMS),
+                        "description": "단위계 — SI = Pa·m·kg/m³, SI_mm = MPa·mm·t/mm³"},
+        "laminae": {
+            "type": "array", "minItems": 1, "maxItems": config.MAX_PLIES,
+            "description": "ply 목록 — [0] 이 최하단",
+            "items": {
+                "type": "object", "required": ["thickness", "angle_deg", "material"],
+                "properties": {
+                    "thickness": {"type": "number", "exclusiveMinimum": 0,
+                                  "description": "두께 (SI m · SI_mm mm)"},
+                    "angle_deg": {"type": "number",
+                                  "description": "적층각 [deg] — +x → 섬유 1축, CCW 양수"},
+                    "material": {
+                        "type": "object", "required": ["type"],
+                        "properties": {"type": {"type": "string", "enum": [
+                            *_literal_values(SC.IsotropicMaterial, "type"),
+                            *_literal_values(SC.Orthotropic2DMaterial, "type")]}},
+                        "description": ("물성 — isotropic 이면 E · nu, orthotropic_2d 면 E1 · E2 · "
+                                        "G12 · nu12 가 필수다. 선택 칸은 get_server_info 의 "
+                                        "input_schemas.laminate")}}}},
+        "name": {"type": "string", "description": "적층안 라벨"},
+        "reference_output": {"type": "string",
+                             "enum": _literal_values(SC.Laminate, "reference_output"),
+                             "description": "중립면 대표 표기 기준(세 표기는 모두 반환된다)"},
+    },
+}
+
+
+def _laminate_schema(schema: dict) -> None:
+    """laminate 인자에 얕은 스키마를 싣는다 — 받는 형은 dict 그대로라 검증은 서버가 한다(결정 11)."""
+    schema.update({k: v for k, v in _LAMINATE_SHALLOW.items()})
+
+
+def _laminates_schema(schema: dict) -> None:
+    """laminate 목록 인자 — 원소마다 같은 얕은 스키마다."""
+    schema["items"] = dict(_LAMINATE_SHALLOW)
+
+
 # 경계조건으로 받는 값 — 이름 둘과 S·C 네 글자 16종(세 도구가 전부 받는 것을 쟀다. 자유변 F 는
 # 서버가 까닭과 함께 E100 으로 거절한다)
 _BOUNDARY_VALUES = (*NAV.BOUNDARIES, *("".join(c) for c in product("SC", repeat=4)))
@@ -111,7 +163,9 @@ _A_LAMINATE = (
     f'"laminae": [{{"thickness", "angle_deg", '
     f'"material"}}, ...]}}. laminae[0] 이 최하단 ply, angle_deg 는 +x→섬유1축 CCW 양수다. '
     f'단위는 unit_system 이 정한다(SI = Pa·m, SI_mm = MPa·mm). 완전한 예시는 '
-    f'get_reference_cases, 칸의 뜻은 validate_laminate_input 으로 확인한다.')
+    f'get_reference_cases, 칸의 뜻은 validate_laminate_input 으로 확인한다. 물성의 선택 칸 '
+    f'전체(열 · 흡습 · 강도 · 피로 · 점탄성 등)의 스키마는 get_server_info 의 '
+    f'input_schemas.laminate 에 있다.')
 _A_INCLUDE = f"반환할 블록만 고른다 — {_alts(PIPE.VALID_INCLUDE)} 중 여럿. 생략하면 전부 낸다."
 _A_NEUTRAL_AXIS_MODE = (f"중립면 정의 — {_alts(PIPE.NA_MODES)}. clt_weighted 는 ABD 기준 "
                         f"가중 중립면, beam_equivalent 는 단위 폭 보 등가다.")
@@ -370,7 +424,7 @@ def _guarded(fn, payload, **kwargs) -> dict:
 
 @mcp.tool(annotations=READ_ONLY)
 def analyze_laminate(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     include: Annotated[list[str] | None, Field(description=_A_INCLUDE,
                                                 json_schema_extra=_enum(PIPE.VALID_INCLUDE))] = None,
     neutral_axis_mode: Annotated[str, Field(description=_A_NEUTRAL_AXIS_MODE,
@@ -393,7 +447,7 @@ def analyze_laminate(
 
 @mcp.tool(annotations=READ_ONLY)
 def validate_laminate_input(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
 ) -> dict:
     """입력 검증만 수행한다(계산 없음). 대화형으로 입력을 구성하는 중간 단계에서 사용.
 
@@ -405,7 +459,7 @@ def validate_laminate_input(
 
 @mcp.tool(annotations=READ_ONLY)
 def compute_abd_matrix(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     include_abd_6x6: Annotated[bool, Field(description=_A_INCLUDE_ABD_6X6)] = False,
 ) -> dict:
     """ABD 강성 행렬만 계산한다. A[N/m|N/mm], B[N], D[N·m|N·mm] + 정규화 Â/B̂/D̂(Pa|MPa).
@@ -417,7 +471,7 @@ def compute_abd_matrix(
 
 @mcp.tool(annotations=READ_ONLY)
 def compute_neutral_axis(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     mode: Annotated[str, Field(description=_A_MODE_NA,
                                 json_schema_extra=_enum(PIPE.NA_MODES))] = "clt_weighted",
 ) -> dict:
@@ -431,7 +485,7 @@ def compute_neutral_axis(
 
 @mcp.tool(annotations=READ_ONLY)
 def evaluate_laminate(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA)] = None,
 ) -> dict:
     """평가 지표(커플링·이방성·준등방성·중립면 오프셋·조건수)와 등급, 권고를 반환한다.
@@ -444,7 +498,7 @@ def evaluate_laminate(
 
 @mcp.tool(annotations=READ_ONLY)
 def solve_load_response(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ)],
     scan_principal_direction: Annotated[bool, Field(description=_A_SCAN_PRINCIPAL)] = True,
 ) -> dict:
@@ -461,7 +515,7 @@ def solve_load_response(
 
 @mcp.tool(annotations=READ_ONLY)
 def run_sensitivity_analysis(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     angle_delta_deg: Annotated[float, Field(description=_A_ANGLE_DELTA, json_schema_extra=_POSITIVE)] = 1.0,
     thickness_rel: Annotated[float, Field(description=_A_THICKNESS_REL, json_schema_extra=_POSITIVE)] = 0.01,
     modulus_rel: Annotated[float, Field(description=_A_MODULUS_REL, json_schema_extra=_POSITIVE)] = 0.01,
@@ -477,7 +531,7 @@ def run_sensitivity_analysis(
 
 @mcp.tool(annotations=READ_ONLY)
 def batch_evaluate_laminates(
-    laminates: Annotated[list[dict], Field(description=_A_LAMINATES)],
+    laminates: Annotated[list[dict], Field(description=_A_LAMINATES, json_schema_extra=_laminates_schema)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA)] = None,
 ) -> dict:
     """최대 32개 적층안을 일괄 평가해 케이스당 핵심 지표 요약을 반환한다.
@@ -495,7 +549,7 @@ def batch_evaluate_laminates(
 
 @mcp.tool(annotations=READ_ONLY)
 def generate_design_report(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA)] = None,
     language: Annotated[str, Field(description=_A_LANGUAGE,
                                     json_schema_extra=_enum(PIPE.REPORT_LANGUAGES))] = "ko",
@@ -510,7 +564,7 @@ def generate_design_report(
 
 @mcp.tool(annotations=READ_ONLY)
 def compute_thermal_response(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
     panel: Annotated[dict | None, Field(description=_A_PANEL)] = None,
     delta_C: Annotated[float | None, Field(description=_A_DELTA_C)] = None,
@@ -545,7 +599,7 @@ def homogenize_layer(
 
 @mcp.tool(annotations=READ_ONLY)
 def assess_crack_shielding(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     target_ply: Annotated[int, Field(description=_A_TARGET_PLY, json_schema_extra=_PLY_INDEX)],
     fracture: Annotated[dict | None, Field(description=_A_FRACTURE_CRACK)] = None,
 ) -> dict:
@@ -562,7 +616,7 @@ def assess_crack_shielding(
 
 @mcp.tool(annotations=READ_ONLY)
 def recover_ply_stresses(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict | None, Field(description=_A_LOADS)] = None,
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
     detail: Annotated[str, Field(description=_A_DETAIL,
@@ -588,7 +642,7 @@ def recover_ply_stresses(
 
 @mcp.tool(annotations=READ_ONLY)
 def check_design_rules(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     contiguity_limit: Annotated[int, Field(description=_A_CONTIGUITY_LIMIT, json_schema_extra=_range(minimum=1))] = 4,
 ) -> dict:
     """적층 설계 규칙 검사 — 업계 관례(대칭/밸런스/10%/인접각/연속/외층 보호)를 판정한다.
@@ -602,7 +656,7 @@ def check_design_rules(
 
 @mcp.tool(annotations=READ_ONLY)
 def compute_buckling(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
     load_ratio: Annotated[float, Field(description=_A_LOAD_RATIO)] = 0.0,
     applied_Nx: Annotated[float | None, Field(description=_A_APPLIED_NX, json_schema_extra=_POSITIVE)] = None,
@@ -649,7 +703,7 @@ def compute_buckling(
 
 @mcp.tool(annotations=READ_ONLY)
 def compute_natural_frequencies(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
     n_modes: Annotated[int, Field(description=_A_N_MODES, json_schema_extra=_range(minimum=1, maximum=PIPE.MAX_FREQ_MODES))] = 5,
     boundary: Annotated[str, Field(description=_A_BOUNDARY,
@@ -672,7 +726,7 @@ def compute_natural_frequencies(
 
 @mcp.tool(annotations=READ_ONLY)
 def run_progressive_failure(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ)],
     discount: Annotated[float, Field(description=_A_DISCOUNT, json_schema_extra=_range(exclusive_minimum=0, maximum=PIPE.DISCOUNT_MAX))] = 0.1,
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
@@ -690,7 +744,7 @@ def run_progressive_failure(
 
 @mcp.tool(annotations=READ_ONLY)
 def compute_interlaminar_stresses(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     shear: Annotated[dict, Field(description=_A_SHEAR_REQ)],
     detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL,
                                   json_schema_extra=_enum(PIPE.DETAIL_MODES_AUTO_FULL))] = "auto",
@@ -709,7 +763,7 @@ def compute_interlaminar_stresses(
 
 @mcp.tool(annotations=READ_ONLY)
 def estimate_fatigue_life(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads_max: Annotated[dict, Field(description=_A_LOADS_MAX)],
     loads_min: Annotated[dict | None, Field(description=_A_LOADS_MIN)] = None,
     detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL,
@@ -732,7 +786,7 @@ def estimate_fatigue_life(
 
 @mcp.tool(annotations=READ_ONLY)
 def compute_bistable_shapes(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
     delta_C: Annotated[float | None, Field(description=_A_DELTA_C)] = None,
@@ -755,7 +809,7 @@ def compute_bistable_shapes(
 
 @mcp.tool(annotations=READ_ONLY)
 def compute_large_deflection(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
     pressure: Annotated[float, Field(description=_A_PRESSURE)],
     edge_condition: Annotated[str, Field(description=_A_EDGE_CONDITION,
@@ -778,7 +832,7 @@ def compute_large_deflection(
 
 @mcp.tool(annotations=READ_ONLY)
 def compute_postbuckling(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
     applied_Nx: Annotated[float, Field(description=_A_APPLIED_NX, json_schema_extra=_POSITIVE)],
     load_ratio: Annotated[float, Field(description=_A_LOAD_RATIO)] = 0.0,
@@ -799,7 +853,7 @@ def compute_postbuckling(
 
 @mcp.tool(annotations=READ_ONLY)
 def solve_nonlinear_shear_response(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ)],
 ) -> dict:
     """재료 면내 전단 비선형(Hahn–Tsai) 응답 — 전단 지배 적층이 선형보다 훨씬 무른 이유.
@@ -820,7 +874,7 @@ def solve_nonlinear_shear_response(
 
 @mcp.tool(annotations=READ_ONLY)
 def assess_free_edge_delamination(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     loads: Annotated[dict, Field(description=_A_LOADS_REQ)],
     fracture: Annotated[dict | None, Field(description=_A_FRACTURE_EDGE)] = None,
 ) -> dict:
@@ -879,7 +933,7 @@ def derive_lamina_from_constituents(
 
 @mcp.tool(annotations=READ_ONLY)
 def compute_moisture_uptake(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     diffusion: Annotated[dict, Field(description=_A_DIFFUSION)],
     time_s: Annotated[float | None, Field(description=_A_TIME_S, json_schema_extra=_range(minimum=0))] = None,
     mode: Annotated[str, Field(description=_A_MOISTURE_MODE,
@@ -902,7 +956,7 @@ def compute_moisture_uptake(
 
 @mcp.tool(annotations=READ_ONLY)
 def assess_partial_composite_bending(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     span: Annotated[float, Field(description=_A_SPAN, json_schema_extra=_POSITIVE)],
     core_ply: Annotated[int | None, Field(description=_A_CORE_PLY, json_schema_extra=_CORE_INDEX)] = None,
 ) -> dict:
@@ -926,7 +980,7 @@ def assess_partial_composite_bending(
 
 @mcp.tool(annotations=READ_ONLY)
 def solve_prescribed_curvature(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     kappa: Annotated[list | None, Field(description=_A_KAPPA)] = None,
     bend_radius: Annotated[float | None, Field(description=_A_BEND_RADIUS, json_schema_extra=_POSITIVE)] = None,
     bend_axis: Annotated[str, Field(description=_A_BEND_AXIS,
@@ -956,7 +1010,7 @@ def solve_prescribed_curvature(
 
 @mcp.tool(annotations=READ_ONLY)
 def compute_failure_envelope(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     plane: Annotated[str, Field(description=_A_PLANE,
                                  json_schema_extra=_enum(PIPE.ENVELOPE_PLANES))] = "Nx-Ny",
     magnitude: Annotated[float | None, Field(description=_A_MAGNITUDE, json_schema_extra=_POSITIVE)] = None,
@@ -978,7 +1032,7 @@ def compute_failure_envelope(
 
 @mcp.tool(annotations=READ_ONLY)
 def solve_required_thickness_scale(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
     applied_Nx: Annotated[float, Field(description=_A_APPLIED_NX, json_schema_extra=_POSITIVE)],
     target_margin: Annotated[float, Field(description=_A_TARGET_MARGIN, json_schema_extra=_POSITIVE)] = 1.0,
@@ -1001,7 +1055,7 @@ def solve_required_thickness_scale(
 
 @mcp.tool(annotations=READ_ONLY)
 def assess_sandwich_local_failure(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     core: Annotated[dict, Field(description=_A_CORE)],
     applied: Annotated[dict | None, Field(description=_A_APPLIED)] = None,
     shear: Annotated[dict | None, Field(description=_A_SHEAR_OPT)] = None,
@@ -1026,7 +1080,7 @@ def assess_sandwich_local_failure(
 
 @mcp.tool(annotations=READ_ONLY)
 def estimate_spectrum_life(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     blocks: Annotated[list, Field(description=_A_BLOCKS)],
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
 ) -> dict:
@@ -1069,7 +1123,7 @@ def homogenize_patterned_layer(
 
 @mcp.tool(annotations=READ_ONLY)
 def assess_bonded_lap_joint(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     adhesive: Annotated[dict, Field(description=_A_ADHESIVE)],
     overlap: Annotated[float, Field(description=_A_OVERLAP, json_schema_extra=_POSITIVE)],
     load: Annotated[float, Field(description=_A_LOAD_LJ, json_schema_extra=_POSITIVE)],
@@ -1096,7 +1150,7 @@ def assess_bonded_lap_joint(
 
 @mcp.tool(annotations=READ_ONLY)
 def assess_notched_strength(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     hole_diameter: Annotated[float, Field(description=_A_HOLE_DIAMETER, json_schema_extra=_POSITIVE)],
     unnotched_strength: Annotated[float | None, Field(description=_A_UNNOTCHED, json_schema_extra=_POSITIVE)] = None,
     d0: Annotated[float | None, Field(description=_A_D0, json_schema_extra=_POSITIVE)] = None,
@@ -1119,7 +1173,7 @@ def assess_notched_strength(
 
 @mcp.tool(annotations=READ_ONLY)
 def solve_stress_relaxation(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     times_s: Annotated[list, Field(description=_A_TIMES_S)],
     bend_radius: Annotated[float | None, Field(description=_A_BEND_RADIUS, json_schema_extra=_POSITIVE)] = None,
     kappa: Annotated[list | None, Field(description=_A_KAPPA)] = None,
@@ -1167,7 +1221,7 @@ def get_reference_cases(
 
 @mcp.tool(annotations=READ_ONLY)
 def assess_crack_tip_field(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     ply: Annotated[int, Field(description=_A_CT_PLY, json_schema_extra=_PLY_INDEX)],
     crack: Annotated[dict, Field(description=_A_CT_CRACK)],
     applied_stress: Annotated[float, Field(description=_A_CT_STRESS)],
@@ -1196,7 +1250,7 @@ def assess_crack_tip_field(
 
 @mcp.tool(annotations=READ_ONLY)
 def assess_brittle_fracture(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     ply: Annotated[int, Field(description=_A_BR_PLY, json_schema_extra=_PLY_INDEX)],
     fracture: Annotated[dict, Field(description=_A_BR_FRACTURE)],
     applied_stress: Annotated[float | None, Field(description=_A_BR_STRESS)] = None,
@@ -1223,7 +1277,7 @@ def assess_brittle_fracture(
 
 @mcp.tool(annotations=READ_ONLY)
 def assess_interface_crack(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     interface: Annotated[int, Field(description=_A_IC_INTERFACE, json_schema_extra=_INTERFACE_INDEX)],
     energy_release: Annotated[dict | None, Field(description=_A_IC_ERR)] = None,
     toughness: Annotated[dict | None, Field(description=_A_IC_TOUGH)] = None,
@@ -1252,7 +1306,7 @@ def assess_interface_crack(
 
 @mcp.tool(annotations=READ_ONLY)
 def assess_crack_growth_rate(
-    laminate: Annotated[dict, Field(description=_A_LAMINATE)],
+    laminate: Annotated[dict, Field(description=_A_LAMINATE, json_schema_extra=_laminate_schema)],
     ply: Annotated[int, Field(description=_A_CG_PLY, json_schema_extra=_PLY_INDEX)],
     delta_stress: Annotated[float, Field(description=_A_CG_DSTRESS, json_schema_extra=_POSITIVE)],
     growth: Annotated[dict | None, Field(description=_A_CG_GROWTH)] = None,
@@ -1324,6 +1378,8 @@ def get_server_info() -> dict:
             "internal_units": "SI로 정규화 후 계산, 응답은 입력 단위계로 표시",
         },
         "error_codes": {code: name for code, (name, _, _) in CATALOG.items()},
+        # 인자 스키마는 얕게 싣는다(C5) — 칸 전체는 여기서 한 번 본다
+        "input_schemas": {"laminate": SC.Laminate.model_json_schema()},
         "determinism": ("동일 payload → **같은 빌드 안에서** 바이트 동일 응답"
                         "(include_debug=true의 debug 블록 제외). 반복·난수·네트워크·시계가 "
                         "없고 항수·격자가 고정이다. **빌드가 다르면 마지막 자리가 갈릴 수 "

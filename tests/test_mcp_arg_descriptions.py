@@ -116,13 +116,26 @@ def test_required_set_unchanged(schemas, tool):
     assert sorted(schemas[tool].get("required", [])) == CONTRACT[tool]["required"]
 
 
+# 스키마로 **알리기만** 하는 제약(포털 계약 C3 enum · C4 경계) — 받는 형은 그대로라 검증은 서버가
+# 한다(context-notes 결정 11). 형이 바뀌었는지를 볼 때는 이 열쇠들을 걷어 내고 견준다.
+_ADVERTISED = {"enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
+
+
+def _types_only(x):
+    if isinstance(x, dict):
+        return {k: _types_only(v) for k, v in x.items() if k not in _ADVERTISED}
+    if isinstance(x, list):
+        return [_types_only(v) for v in x]
+    return x
+
+
 @pytest.mark.parametrize("tool", ALL_TOOLS)
 def test_type_and_default_unchanged(schemas, tool):
     props = schemas[tool]["properties"]
     for name, ref in CONTRACT[tool]["args"].items():
         spec = props[name]
         assert spec.get("type") == ref["type"], f"{tool}.{name} 형(type) 변경"
-        assert spec.get("anyOf") == ref["anyOf"], f"{tool}.{name} 형(anyOf) 변경"
+        assert _types_only(spec.get("anyOf")) == ref["anyOf"], f"{tool}.{name} 형(anyOf) 변경"
         assert spec.get("default", "<<none>>") == ref["default"], f"{tool}.{name} 기본값 변경"
 
 

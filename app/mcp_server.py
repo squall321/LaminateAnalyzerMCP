@@ -1,6 +1,7 @@
 # LaminateAnalyzer MCP 서버 — FastMCP tool 등록과 guide 리소스 (계획서 §6.2, §6.6)
 from __future__ import annotations
 
+from itertools import product
 from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
@@ -54,6 +55,29 @@ def _alts(values) -> str:
     """허용값 목록을 설명에 넣을 꼴로 — 서버 안내문과 같은 "a"|"b" 표기."""
     q = chr(34)
     return "|".join(f"{q}{v}{q}" for v in values)
+
+
+def _enum(values):
+    """닫힌 어휘를 인자 스키마의 enum 으로 알린다(포털 계약 C3) — 받는 타입은 그대로 둔다.
+
+    `Literal` 로 걸면 SDK 가 우리 함수보다 먼저 거절해, E 코드 envelope 와 그 안내문(예: 자유변
+    'F' 를 왜 받지 않는지)이 일반 검증 문구로 바뀐다. 그래서 스키마에만 싣고 검증은 서버가 한다
+    (context-notes 결정 11). 선택 인자면 null 가지가 아닌 쪽에, 목록이면 원소에 싣는다.
+    """
+    vals = list(values)
+
+    def extra(schema: dict) -> None:
+        for branch in schema.get("anyOf", [schema]):
+            if branch.get("type") == "string":
+                branch["enum"] = vals
+            elif branch.get("type") == "array":
+                branch.setdefault("items", {})["enum"] = vals
+    return extra
+
+
+# 경계조건으로 받는 값 — 이름 둘과 S·C 네 글자 16종(세 도구가 전부 받는 것을 쟀다. 자유변 F 는
+# 서버가 까닭과 함께 E100 으로 거절한다)
+_BOUNDARY_VALUES = (*NAV.BOUNDARIES, *("".join(c) for c in product("SC", repeat=4)))
 
 
 # 인자 설명(inputSchema 의 description) — 클라이언트 LLM 과 포털 절차 화면이 도구 설명과 함께
@@ -322,8 +346,10 @@ def _guarded(fn, payload, **kwargs) -> dict:
 @mcp.tool(annotations=READ_ONLY)
 def analyze_laminate(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
-    include: Annotated[list[str] | None, Field(description=_A_INCLUDE)] = None,
-    neutral_axis_mode: Annotated[str, Field(description=_A_NEUTRAL_AXIS_MODE)] = "clt_weighted",
+    include: Annotated[list[str] | None, Field(description=_A_INCLUDE,
+                                                json_schema_extra=_enum(PIPE.VALID_INCLUDE))] = None,
+    neutral_axis_mode: Annotated[str, Field(description=_A_NEUTRAL_AXIS_MODE,
+                                             json_schema_extra=_enum(PIPE.NA_MODES))] = "clt_weighted",
     include_abd_6x6: Annotated[bool, Field(description=_A_INCLUDE_ABD_6X6)] = False,
     include_debug: Annotated[bool, Field(description=_A_INCLUDE_DEBUG)] = False,
 ) -> dict:
@@ -367,7 +393,8 @@ def compute_abd_matrix(
 @mcp.tool(annotations=READ_ONLY)
 def compute_neutral_axis(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
-    mode: Annotated[str, Field(description=_A_MODE_NA)] = "clt_weighted",
+    mode: Annotated[str, Field(description=_A_MODE_NA,
+                                json_schema_extra=_enum(PIPE.NA_MODES))] = "clt_weighted",
 ) -> dict:
     """중립면 위치를 계산한다. mode: clt_weighted(기본, x·y 각각 B11/A11·B22/A22) | beam_equivalent(E_x 가중 도심).
 
@@ -445,7 +472,8 @@ def batch_evaluate_laminates(
 def generate_design_report(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     criteria: Annotated[dict | None, Field(description=_A_CRITERIA)] = None,
-    language: Annotated[str, Field(description=_A_LANGUAGE)] = "ko",
+    language: Annotated[str, Field(description=_A_LANGUAGE,
+                                    json_schema_extra=_enum(PIPE.REPORT_LANGUAGES))] = "ko",
 ) -> dict:
     """사람용 Markdown 리포트(report_markdown)와 LLM용 요약(summary)을 생성한다.
 
@@ -512,7 +540,8 @@ def recover_ply_stresses(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     loads: Annotated[dict | None, Field(description=_A_LOADS)] = None,
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
-    detail: Annotated[str, Field(description=_A_DETAIL)] = "auto",
+    detail: Annotated[str, Field(description=_A_DETAIL,
+                                  json_schema_extra=_enum(PIPE.DETAIL_MODES))] = "auto",
     panel: Annotated[dict | None, Field(description=_A_PANEL)] = None,
 ) -> dict:
     """층별 응력 복원 + (강도 있으면) 파손 판정 — first-ply-failure와 여유율까지.
@@ -552,7 +581,8 @@ def compute_buckling(
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
     load_ratio: Annotated[float, Field(description=_A_LOAD_RATIO)] = 0.0,
     applied_Nx: Annotated[float | None, Field(description=_A_APPLIED_NX)] = None,
-    boundary: Annotated[str, Field(description=_A_BOUNDARY)] = "simply_supported",
+    boundary: Annotated[str, Field(description=_A_BOUNDARY,
+                                    json_schema_extra=_enum(_BOUNDARY_VALUES))] = "simply_supported",
     loads: Annotated[dict | None, Field(description=_A_RITZ_LOADS)] = None,
 ) -> dict:
     """직교이방 판의 좌굴 임계하중 N_cr.
@@ -597,7 +627,8 @@ def compute_natural_frequencies(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
     n_modes: Annotated[int, Field(description=_A_N_MODES)] = 5,
-    boundary: Annotated[str, Field(description=_A_BOUNDARY)] = "simply_supported",
+    boundary: Annotated[str, Field(description=_A_BOUNDARY,
+                                    json_schema_extra=_enum(_BOUNDARY_VALUES))] = "simply_supported",
 ) -> dict:
     """직교이방 판의 고유진동수 [Hz] (낮은 순 n_modes개).
 
@@ -636,7 +667,8 @@ def run_progressive_failure(
 def compute_interlaminar_stresses(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     shear: Annotated[dict, Field(description=_A_SHEAR_REQ)],
-    detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL)] = "auto",
+    detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL,
+                                  json_schema_extra=_enum(PIPE.DETAIL_MODES_AUTO_FULL))] = "auto",
 ) -> dict:
     """층간 전단응력 τxz·τyz 분포와 ILSS 여유 — 박리(delamination) 위험 판단.
 
@@ -655,7 +687,8 @@ def estimate_fatigue_life(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     loads_max: Annotated[dict, Field(description=_A_LOADS_MAX)],
     loads_min: Annotated[dict | None, Field(description=_A_LOADS_MIN)] = None,
-    detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL)] = "auto",
+    detail: Annotated[str, Field(description=_A_FATIGUE_DETAIL,
+                                  json_schema_extra=_enum(PIPE.DETAIL_MODES_AUTO_FULL))] = "auto",
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
 ) -> dict:
     """하중 사이클에 대한 ply별 피로 수명(반복 횟수) 추정.
@@ -700,7 +733,8 @@ def compute_large_deflection(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     panel: Annotated[dict, Field(description=_A_PANEL_REQ)],
     pressure: Annotated[float, Field(description=_A_PRESSURE)],
-    edge_condition: Annotated[str, Field(description=_A_EDGE_CONDITION)] = "movable",
+    edge_condition: Annotated[str, Field(description=_A_EDGE_CONDITION,
+                                          json_schema_extra=_enum(PIPE.EDGE_CONDITIONS))] = "movable",
 ) -> dict:
     """균일압력 하 판의 기하 비선형(von Karman) 대처짐 — 막 효과로 인한 강성 증가.
 
@@ -792,7 +826,8 @@ def derive_lamina_from_constituents(
     fiber: Annotated[dict, Field(description=_A_FIBER)],
     matrix: Annotated[dict, Field(description=_A_MATRIX)],
     fiber_volume_fraction: Annotated[float, Field(description=_A_VF)],
-    model: Annotated[str, Field(description=_A_MICRO_MODEL)] = "halpin_tsai",
+    model: Annotated[str, Field(description=_A_MICRO_MODEL,
+                                 json_schema_extra=_enum(PIPE.MICRO_MODELS))] = "halpin_tsai",
     xi_E2: Annotated[float | None, Field(description=_A_XI_E2)] = None,
     xi_G12: Annotated[float | None, Field(description=_A_XI_G12)] = None,
 ) -> dict:
@@ -822,7 +857,8 @@ def compute_moisture_uptake(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     diffusion: Annotated[dict, Field(description=_A_DIFFUSION)],
     time_s: Annotated[float | None, Field(description=_A_TIME_S)] = None,
-    mode: Annotated[str, Field(description=_A_MOISTURE_MODE)] = "absorption",
+    mode: Annotated[str, Field(description=_A_MOISTURE_MODE,
+                                json_schema_extra=_enum(PIPE.MOISTURE_MODES))] = "absorption",
 ) -> dict:
     """흡습에 **시간 축**을 준다 — "며칠이면 포화하나", "베이크 몇 시간" 에 답한다.
 
@@ -868,8 +904,10 @@ def solve_prescribed_curvature(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
     kappa: Annotated[list | None, Field(description=_A_KAPPA)] = None,
     bend_radius: Annotated[float | None, Field(description=_A_BEND_RADIUS)] = None,
-    bend_axis: Annotated[str, Field(description=_A_BEND_AXIS)] = "x",
-    width: Annotated[str, Field(description=_A_WIDTH)] = "free",
+    bend_axis: Annotated[str, Field(description=_A_BEND_AXIS,
+                                     json_schema_extra=_enum(PIPE.BEND_AXES))] = "x",
+    width: Annotated[str, Field(description=_A_WIDTH,
+                                 json_schema_extra=_enum(PIPE.WIDTH_MODES))] = "free",
     epsilon0: Annotated[list | None, Field(description=_A_EPSILON0)] = None,
     loads: Annotated[dict | None, Field(description=_A_PRESC_LOADS)] = None,
 ) -> dict:
@@ -894,7 +932,8 @@ def solve_prescribed_curvature(
 @mcp.tool(annotations=READ_ONLY)
 def compute_failure_envelope(
     laminate: Annotated[dict, Field(description=_A_LAMINATE)],
-    plane: Annotated[str, Field(description=_A_PLANE)] = "Nx-Ny",
+    plane: Annotated[str, Field(description=_A_PLANE,
+                                 json_schema_extra=_enum(PIPE.ENVELOPE_PLANES))] = "Nx-Ny",
     magnitude: Annotated[float | None, Field(description=_A_MAGNITUDE)] = None,
     delta_T: Annotated[float | None, Field(description=_A_DELTA_T)] = None,
 ) -> dict:
@@ -919,7 +958,8 @@ def solve_required_thickness_scale(
     applied_Nx: Annotated[float, Field(description=_A_APPLIED_NX)],
     target_margin: Annotated[float, Field(description=_A_TARGET_MARGIN)] = 1.0,
     load_ratio: Annotated[float, Field(description=_A_LOAD_RATIO)] = 0.0,
-    boundary: Annotated[str, Field(description=_A_BOUNDARY)] = "simply_supported",
+    boundary: Annotated[str, Field(description=_A_BOUNDARY,
+                                    json_schema_extra=_enum(_BOUNDARY_VALUES))] = "simply_supported",
 ) -> dict:
     """목표 좌굴 여유를 만족하는 **최소 두께 배율**을 폐형해로 역산한다.
 
@@ -1009,7 +1049,8 @@ def assess_bonded_lap_joint(
     overlap: Annotated[float, Field(description=_A_OVERLAP)],
     load: Annotated[float, Field(description=_A_LOAD_LJ)],
     laminate_2: Annotated[dict | None, Field(description=_A_LAMINATE_2)] = None,
-    joint_type: Annotated[str, Field(description=_A_JOINT_TYPE)] = "double_lap",
+    joint_type: Annotated[str, Field(description=_A_JOINT_TYPE,
+                                      json_schema_extra=_enum(PIPE.JOINT_TYPES))] = "double_lap",
 ) -> dict:
     """접착 겹치기 이음 — "겹침을 늘리면 강해진다"는 직관을 반박한다.
 
@@ -1057,8 +1098,10 @@ def solve_stress_relaxation(
     times_s: Annotated[list, Field(description=_A_TIMES_S)],
     bend_radius: Annotated[float | None, Field(description=_A_BEND_RADIUS)] = None,
     kappa: Annotated[list | None, Field(description=_A_KAPPA)] = None,
-    bend_axis: Annotated[str, Field(description=_A_BEND_AXIS)] = "x",
-    width: Annotated[str, Field(description=_A_WIDTH)] = "free",
+    bend_axis: Annotated[str, Field(description=_A_BEND_AXIS,
+                                     json_schema_extra=_enum(PIPE.BEND_AXES))] = "x",
+    width: Annotated[str, Field(description=_A_WIDTH,
+                                 json_schema_extra=_enum(PIPE.WIDTH_MODES))] = "free",
     epsilon0: Annotated[list | None, Field(description=_A_EPSILON0)] = None,
     span: Annotated[float | None, Field(description=_A_SPAN_OPT)] = None,
 ) -> dict:
@@ -1085,7 +1128,8 @@ def solve_stress_relaxation(
 
 @mcp.tool(annotations=READ_ONLY)
 def get_reference_cases(
-    case_id: Annotated[str | None, Field(description=_A_CASE_ID)] = None,
+    case_id: Annotated[str | None, Field(description=_A_CASE_ID,
+                                            json_schema_extra=_enum(sorted(REF.CASES)))] = None,
 ) -> dict:
     """내장 기준 케이스를 반환한다. case_id 생략 시 목록.
 
@@ -1218,7 +1262,8 @@ def build_laminate_from_geometry(
     angles: Annotated[list | None, Field(description=_A_GI_ANGLES)] = None,
     panel: Annotated[dict | None, Field(description=_A_GI_PANEL)] = None,
     bend: Annotated[dict | None, Field(description=_A_GI_BEND)] = None,
-    load_axis: Annotated[str | None, Field(description=_A_GI_LOADAXIS)] = None,
+    load_axis: Annotated[str | None, Field(description=_A_GI_LOADAXIS,
+                                              json_schema_extra=_enum(("L1", "L2")))] = None,
 ) -> dict:
     """**StepForge 형상 → 이 서버의 laminate 입력.** 형상이 아는 것과 모르는 것을 가른다.
 

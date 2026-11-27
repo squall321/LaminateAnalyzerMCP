@@ -22,6 +22,7 @@ from app.solver import plate_navier as NAV
 
 _INSTRUCTIONS = """적층 복합재 중립면·ABD·평가 지표를 결정론적으로 계산하는 서버.
 - 진입점은 analyze_laminate (검증→ABD→중립면→지표 원샷). 완전한 입력 예시는 get_reference_cases로 확인.
+- 대표 업무 다섯(목적 · 입구 도구 · 차례)은 리소스 laminate://guide 에 있다.
 - laminae[0]이 최하단(bottom) ply. 각도는 deg, +x→섬유1축 CCW 양수. N/M은 단위 폭당 물리량.
 - unit_system 필수: "SI"(Pa·m·kg/m³) 또는 "SI_mm"(MPa·mm·t/mm³).
 - ABD를 직접 암산하지 말고 반드시 이 서버로 계산할 것. 응답의 assumptions와 warnings를 사용자에게 전달할 것."""
@@ -1566,7 +1567,8 @@ def guide() -> str:
     """LaminateAnalyzer 사용 가이드 — 규약·워크플로·materialtwin 연계."""
     return """# LaminateAnalyzer MCP 가이드
 
-적층 복합재의 중립면·ABD·평가 지표를 결정론적으로 계산한다. LLM은 계산하지 않고 이 서버를 호출한다.
+적층 복합재의 강성 · 중립면 · 강도 · 좌굴 · 열변형 · 파괴를 결정론적으로 계산한다. LLM은 계산하지 않고
+이 서버를 호출한다.
 
 ## 규약 (동결)
 - laminae[0] = 최하단(bottom) ply, z축은 두께 방향 위쪽.
@@ -1574,44 +1576,46 @@ def guide() -> str:
 - unit_system 필수: "SI"(Pa·m·kg/m³) 또는 "SI_mm"(MPa·mm·t/mm³). 생략하면 E101.
 - A[N/m|N/mm], B[N], D[N·m|N·mm]. 정규화 Â=A/h, B̂=√12B/h², D̂=12D/h³ (Pa|MPa).
 
-## 전형적 워크플로
-1) 처음이면: get_reference_cases()로 입력 예시 확인 → 그대로 analyze_laminate에 넣어 자가 검증.
-2) 분석: analyze_laminate(laminate) 원샷 — 요약·ABD·중립면·지표·권고 반환.
-3) 기준 판정: evaluate_laminate(laminate, criteria={"max_coupling_ratio": 0.05, ...}).
-4) 단계별: validate_laminate_input → compute_abd_matrix → compute_neutral_axis.
-5) 하중 응답: solve_load_response(laminate, loads={"N":[Nx,Ny,Nxy],"M":[Mx,My,Mxy]})
-   — ε0/κ, 유효 공학 상수, 누출/비틀림 지표, 주강성 방향.
-6) 설계 탐색 가속: 후보 여러 개를 batch_evaluate_laminates로 일괄 평가 → 유망 후보만 상세 분석.
-7) 공차 강건성: run_sensitivity_analysis. 최종 보고: generate_design_report(ko|en).
-8) 열 휨(PCB 등): 동박층은 homogenize_layer(동박률)로 등가 물성 →
-   compute_thermal_response(laminate, delta_T, panel={"Lx","Ly"}) — 유효 CTE·열곡률·휨·잔류응력.
-9) 크랙 차폐: assess_crack_shielding(laminate, target_ply, fracture) — 발생 문턱(σ_c),
-   Dundurs 차폐 경향, 계면 편향(1/4 법칙), 보호층 점탄성 이완의 차폐 저하.
-10) 층별 응력·파손: recover_ply_stresses(laminate, loads, delta_T?) — ply별 σ1/σ2/τ12와
-    (strength 있으면) Tsai-Wu 여유율 R·지배 모드·first_ply_failure. 강도는 materialtwin에서.
-11) 설계규칙: check_design_rules — 대칭/밸런스/10%/인접각/연속/외층 관례 판정+이유+수정힌트.
-12) 좌굴/진동: compute_buckling·compute_natural_frequencies(panel 필수, SS Navier 폐형해).
-13) 한계하중: run_progressive_failure — FPF 이후 ply discount로 ultimate_R까지.
-14) 흡습: compute_thermal_response에 delta_C [%M] (재료 beta 필요) — 열과 동일 기계.
-15) 층간·박리: compute_interlaminar_stresses(laminate, shear={"Vx","Vy"}) — τxz 분포·ILSS 여유.
-16) 감쇠·두께 한계: compute_natural_frequencies가 loss_factor 있으면 모달 η·Q,
-    G13/G23로 횡전단 유연성 R_s를 계산해 CLT가 부정확해지는 지점을 알려준다.
-17) 피로: estimate_fatigue_life(laminate, loads_max, loads_min?) — Goodman+S-N 반복 수명.
-18) 기하 비선형(V3): 선형 CLT가 깨지는 영역을 다룬다.
-    - compute_bistable_shapes(laminate, panel, delta_T) — 비대칭 적층의 실제 경화 형상.
-      선형 해가 주는 안장은 판이 임계 크기를 넘으면 실현되지 않고 원통 두 개로 분기한다.
-    - compute_large_deflection(laminate, panel, pressure, edge_condition) — w>h 영역의 처짐.
-    - compute_postbuckling(laminate, panel, applied_Nx) — N>N_cr 이후 진폭·강성비·유효폭.
-    판단 기준: compute_thermal_response의 warpage.w_over_thickness 또는 대처짐의 w/h가
-    0.3을 넘으면 선형 결과를 그대로 쓰지 말고 위 도구로 재확인할 것(W130으로도 알린다).
-    - solve_nonlinear_shear_response(laminate, loads) — 재료 자체의 전단 비선형(Hahn–Tsai).
-19) 자유 가장자리 박리: assess_free_edge_delamination(laminate, loads, fracture?) —
-    면내 강도가 통과해도 가장자리에서 먼저 뜯기는지 본다. O'Brien G 와 계면별 지배 구동력
-    (peel/transverse_shear/in_plane_shear). recover_ply_stresses 로 여유가 나왔더라도
-    각도 차가 큰 계면이 있으면 이 도구를 반드시 함께 볼 것.
-      위 셋은 기하 비선형(형상이 커서 생기는 것)이고 이것은 재료 비선형이다. 전단 지배
-      적층([±45] 계열)에서는 이쪽이 훨씬 크게 작용한다. ply에 shear_nonlinear가 있는데
-      solve_load_response를 쓰면 W130으로 알린다.
+## 처음 부를 때
+get_reference_cases() 로 입력 예시를 보고 그대로 analyze_laminate 에 넣는다. 입력 칸 전체(열 · 흡습 · 강도 ·
+피로 · 점탄성 등 선택 칸)는 get_server_info 의 input_schemas.laminate 에 있다.
+
+## 대표 업무 다섯
+업무마다 목적 · 입구 도구 · 차례다. 확인할 쓰기는 없다 — 모든 도구가 읽기 전용이다.
+
+1) 적층안 평가 — 강성 · 커플링 · 중립면 · 설계 관례를 본다.
+   입구 analyze_laminate. 차례: analyze_laminate → check_design_rules → evaluate_laminate(criteria)
+   → generate_design_report. 후보가 여럿이면 batch_evaluate_laminates 로 거른 뒤 상위만 analyze_laminate,
+   제조 공차 강건성은 run_sensitivity_analysis.
+2) 하중 아래 강도 · 파손 — 어느 ply 가 언제 깨지나.
+   입구 recover_ply_stresses(압축 하중이면 panel 을 함께 — 좌굴이 먼저 올 수 있다). 차례:
+   recover_ply_stresses → compute_failure_envelope(방향별 최약) → run_progressive_failure(한계하중)
+   → assess_free_edge_delamination(각도 차가 큰 계면) → 반복 하중이면 estimate_fatigue_life ·
+   estimate_spectrum_life.
+3) 판 좌굴 · 진동 — 패널이 안정한가.
+   입구 compute_buckling(panel 필수). 차례: compute_buckling(전단 · 조합하중이나 고정단의 정확한 값은
+   loads 로) → 여유가 모자라면 solve_required_thickness_scale → N > N_cr 이면 compute_postbuckling.
+   진동은 compute_natural_frequencies(rho 필요). R_s > 0.02 경고가 뜨면 assess_sandwich_local_failure.
+4) 열 · 흡습 휨 — PCB · 경화 냉각 · 리플로우.
+   입구 compute_thermal_response. 차례: 혼합층은 homogenize_layer(방향이 있으면
+   homogenize_patterned_layer) → compute_thermal_response(delta_T, panel) → w/h > 0.3 이거나 비대칭이면
+   compute_bistable_shapes · compute_large_deflection. 흡습 시간은 compute_moisture_uptake 의
+   delta_C_for_thermal_tool 을 compute_thermal_response 의 delta_C 로 넘긴다.
+5) 폴더블 · 형상 연계 — StepForge 형상에서 굽힘 · 깨짐 · 이완까지.
+   입구 build_laminate_from_geometry(StepForge stackup_profile 응답 + 물성 + 적층각). 차례:
+   build_laminate_from_geometry → assess_partial_composite_bending(span) → solve_prescribed_curvature
+   (bend_radius) → equivalent_loads 를 recover_ply_stresses 에, surface_strain 을 assess_crack_shielding
+   에 → 취성층은 assess_brittle_fracture → 접어 둔 시간은 solve_stress_relaxation.
+
+## 그 밖의 도구 — 이런 것을 물을 때
+- 단계별: validate_laminate_input · compute_abd_matrix · compute_neutral_axis · solve_load_response
+  (ε⁰ · κ · 유효 공학 상수).
+- 물성이 없을 때: derive_lamina_from_constituents(섬유 + 수지 → lamina).
+- 재료 전단 비선형([±45] 계열): solve_nonlinear_shear_response.
+- 층간 전단(횡전단력이 있을 때): compute_interlaminar_stresses.
+- 이음 · 구멍: assess_bonded_lap_joint · assess_notched_strength.
+- 균열: assess_crack_tip_field(등방 선단) · assess_interface_crack(복합재 · 계면) ·
+  assess_crack_growth_rate(반복 하중의 균열성장).
 
 ## materialtwin 연계 (물성을 모를 때)
 - materialtwin MCP의 list_materials/search_by_property → get_material에서 실측 E를 얻는다.

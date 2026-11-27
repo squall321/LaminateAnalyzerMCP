@@ -74,6 +74,18 @@ def test_limits_in_descriptions_are_the_servers_limits():
     assert f"{PIPE.ENVELOPE_DIRECTIONS} 방향" in d["compute_failure_envelope"]
     assert f"1 ~ {PIPE.RELAX_TIME_LIMIT} 개" in d["solve_stress_relaxation"]
 
+
+# ── R2 길 안내 · R3 입구 — guide 리소스 ─────────────────────────────────────────
+def test_guide_names_every_tool_and_only_real_ones():
+    """대표 업무 다섯과 색인이 43종을 모두 가리키고, 없는 도구 이름은 적지 않는다."""
+    text = srv.guide()
+    assert [n for n in TOOLS if n not in text] == []
+    ours = text.split("## materialtwin 연계")[0]        # 그 절은 다른 앱의 도구를 가리킨다
+    named = set(re.findall(r"\b(?:analyze|validate|compute|evaluate|solve|run|batch|generate|homogenize|"
+                           r"assess|recover|check|estimate|derive|get|build)_[a-z_0-9]+", ours))
+    assert named <= set(TOOLS), sorted(named - set(TOOLS))
+    assert "입구 analyze_laminate" in text and "대표 업무 다섯" in text
+
 # ── C3 닫힌 어휘는 enum ─────────────────────────────────────────────────────
 def test_every_string_argument_advertises_its_closed_vocabulary():
     missing = [f"{n}.{a}" for n, a, s in _args()

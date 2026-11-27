@@ -259,3 +259,21 @@ def test_core_shear_uses_resultant():
         _off_sw(0.0), core=_C_IN, shear={"Vx": 5.0, "Vy": 5.0})["data"]["modes"]["core_shear"]
     assert two["tau_core"] / one["tau_core"] == pytest.approx(math.sqrt(2.0), rel=1e-12)
     assert two["margin"] < one["margin"]
+
+
+@pytest.mark.parametrize("k", [1, 2])
+def test_explicit_core_ply_widens_to_the_split_core_like_auto(k):
+    """코어를 두 ply 로 쪼개 두고 core_ply 로 한 장을 가리키면, 그 한 장만 코어로 보고 나머지
+    코어를 면재에 넣었다(면재 0.5 → 5.5, 주름 응력 10배 낮게). 자동 탐지와 부분합성 도구는 구간
+    전체로 넓힌다 — 설명도 그렇게 말한다."""
+    split = {"unit_system": "SI_mm", "laminae": [
+        {"material": FACE, "angle_deg": 0.0, "thickness": 0.5},
+        {"material": CORE_PLY, "angle_deg": 0.0, "thickness": 5.0},
+        {"material": CORE_PLY, "angle_deg": 0.0, "thickness": 5.0},
+        {"material": FACE, "angle_deg": 0.0, "thickness": 0.5}]}
+    kw = dict(core=CORE, applied={"N": [-100.0, 0.0, 0.0]})
+    auto = srv.assess_sandwich_local_failure(split, **kw)["data"]
+    given = srv.assess_sandwich_local_failure(split, core_ply=k, **kw)["data"]
+    assert given["core_ply"]["indices"] == auto["core_ply"]["indices"] == [1, 2]
+    assert given["faces"]["thickness"] == auto["faces"]["thickness"]
+    assert given["governing"]["margin"] == pytest.approx(auto["governing"]["margin"])

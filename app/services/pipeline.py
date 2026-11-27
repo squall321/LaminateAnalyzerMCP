@@ -4521,8 +4521,14 @@ def run_sandwich_local(payload, core, applied=None, shear=None, core_ply=None,
                          unit_system=si.unit_system, include_debug=include_debug, t0=t0)
 
     auto = core_ply is None
-    _span_core = (PC.detect_compliant_core(si.plies) if auto
-                  else (int(core_ply), int(core_ply)))
+    if auto:
+        _span_core = PC.detect_compliant_core(si.plies)
+    else:
+        # 여러 ply 로 쪼갠 코어의 한 장을 가리켜도 구간 전체로 넓힌다 — 한 장만 코어로 보면 나머지
+        # 코어가 면재에 들어가 면재가 두꺼워진다(부분합성 도구와 같은 규칙, 인자 감사)
+        k_req = int(core_ply)
+        owning = [r for r in PC.detect_compliant_cores(si.plies) if r[0] <= k_req <= r[1]]
+        _span_core = owning[0] if owning else (k_req, k_req)
     k_core = None if _span_core is None else _span_core[0]
     k_hi = None if _span_core is None else _span_core[1]
     if k_core is None:

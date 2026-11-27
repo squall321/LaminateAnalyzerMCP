@@ -174,3 +174,60 @@ def test_full_laminate_schema_is_one_call_away():
 def test_laminates_outside_the_shallow_schema_still_get_the_servers_error(laminate, code):
     env = _call("compute_abd_matrix", {"laminate": laminate})
     assert env["data"] is None and env["errors"][0]["code"] == code
+
+
+# ── C5 — 나머지 객체 인자도 칸 이름 · 형을 싣는다 ─────────────────────────────
+# 자유형으로 남는 것은 넷이다 — StepForge 응답을 그대로 받는 둘, 칸을 설명에 적은 구성재 물성 둘
+_FREE_FORM = {("build_laminate_from_geometry", "stackup"), ("build_laminate_from_geometry", "bend"),
+              ("derive_lamina_from_constituents", "fiber"),
+              ("derive_lamina_from_constituents", "matrix")}
+
+
+def _free_form(schema):
+    return any(b.get("type") == "object" and not b.get("properties")
+               and not isinstance(b.get("additionalProperties"), dict) for b in _branches(schema))
+
+
+def test_only_pass_through_and_described_objects_remain_free_form():
+    assert {(n, a) for n, a, s in _args() if _free_form(s)} == _FREE_FORM
+
+
+def _sandwich():
+    core = {"type": "orthotropic_2d", "E1": 80.0, "E2": 80.0, "G12": 30.0, "nu12": 0.3,
+            "G13": 40.0, "G23": 16.0}
+    face = {"type": "orthotropic_2d", "E1": 70000.0, "E2": 70000.0, "G12": 26000.0,
+            "nu12": 0.33, "G13": 26000.0, "G23": 26000.0}
+    return {"unit_system": "SI_mm", "laminae": [
+        {"material": face, "angle_deg": 0.0, "thickness": 0.5},
+        {"material": core, "angle_deg": 0.0, "thickness": 10.0},
+        {"material": face, "angle_deg": 0.0, "thickness": 0.5}]}
+
+
+def _closed_cases():
+    iso = srv.get_reference_cases("isotropic_square_buckling")["input"]
+    fe = srv.get_reference_cases("free_edge_cross_ply")["input"]
+    return [
+        ("compute_buckling", "panel",
+         {"laminate": iso["laminate"], "panel": {**iso["panel"], "Lz": 1.0}}),
+        ("compute_buckling", "loads",
+         {"laminate": iso["laminate"], "panel": iso["panel"], "loads": {"Nx": 1.0, "Nz": 1.0}}),
+        ("assess_sandwich_local_failure", "core",
+         {"laminate": _sandwich(), "core": {"Ez": 100.0, "Gc": 30.0, "density": 1.0}}),
+        ("assess_bonded_lap_joint", "adhesive",
+         {"laminate": iso["laminate"], "adhesive": {"G": 1000.0, "thickness": 0.2, "colour": 1.0},
+          "overlap": 25.0, "load": 100.0}),
+        ("assess_free_edge_delamination", "fracture",
+         {"laminate": fe["laminate"], "loads": {"N": [100.0, 0.0, 0.0]},
+          "fracture": {"G_Ic": 0.2, "G_IIc": 0.6, "colour": 1.0}}),
+    ]
+
+
+@pytest.mark.parametrize("tool,arg,arguments", _closed_cases(),
+                         ids=lambda v: v if isinstance(v, str) else None)
+def test_objects_advertised_as_closed_are_closed_on_the_server(tool, arg, arguments):
+    """`additionalProperties: false` 는 서버가 모르는 칸을 실제로 거를 때만 적었다 — 그것을 잰다."""
+    spec = TOOLS[tool].parameters["properties"][arg]
+    assert any(b.get("additionalProperties") is False for b in _branches(spec))
+    env = _call(tool, arguments)
+    assert env["data"] is None and env["errors"][0]["code"] == "E100", env["errors"]
+    assert arg in env["errors"][0]["field"]

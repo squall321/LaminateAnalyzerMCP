@@ -116,9 +116,11 @@ def test_required_set_unchanged(schemas, tool):
     assert sorted(schemas[tool].get("required", [])) == CONTRACT[tool]["required"]
 
 
-# 스키마로 **알리기만** 하는 제약(포털 계약 C3 enum · C4 경계) — 받는 형은 그대로라 검증은 서버가
-# 한다(context-notes 결정 11). 형이 바뀌었는지를 볼 때는 이 열쇠들을 걷어 내고 견준다.
-_ADVERTISED = {"enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
+# 스키마로 **알리기만** 하는 제약(포털 계약 C3 enum · C4 경계 · C5 객체의 칸) — 받는 형은 그대로라
+# 검증은 서버가 한다(context-notes 결정 11). 형이 바뀌었는지를 볼 때는 이 열쇠들을 **양쪽에서**
+# 걷어 내고 견준다(pydantic 의 dict 가지도 additionalProperties 를 싣고 있었다).
+_ADVERTISED = {"enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+               "properties", "required", "additionalProperties", "minItems", "maxItems"}
 
 
 def _types_only(x):
@@ -135,7 +137,8 @@ def test_type_and_default_unchanged(schemas, tool):
     for name, ref in CONTRACT[tool]["args"].items():
         spec = props[name]
         assert spec.get("type") == ref["type"], f"{tool}.{name} 형(type) 변경"
-        assert _types_only(spec.get("anyOf")) == ref["anyOf"], f"{tool}.{name} 형(anyOf) 변경"
+        assert _types_only(spec.get("anyOf")) == _types_only(ref["anyOf"]), \
+            f"{tool}.{name} 형(anyOf) 변경"
         assert spec.get("default", "<<none>>") == ref["default"], f"{tool}.{name} 기본값 변경"
 
 

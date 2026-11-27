@@ -1167,6 +1167,12 @@ def _bending_stiffness_for_navier(si, warnings) -> tuple:
 
 
 PANEL_KEYS = ("Lx", "Ly")
+# 객체 인자가 받는 칸 — 검증과 MCP 스키마(포털 계약 C5)가 같이 읽는다
+FRACTURE_CRACK_KEYS = ("applied_strain", "gamma_target", "gamma_interface", "gamma_next_layer")
+FRACTURE_EDGE_KEYS = ("G_c", "G_Ic", "G_IIc", "eta")
+CORE_KEYS = ("Ez", "Gc", "cell_size", "shear_strength")
+ADHESIVE_KEYS = ("G", "thickness", "shear_strength")
+DIFFUSION_KEYS = ("D", "M_inf", "D0", "Ed", "temperature_K")
 
 
 def _panel_to_si(panel, us):
@@ -3299,7 +3305,7 @@ def run_free_edge_delamination(payload, loads=None, fracture=None,
                                                      detail="fracture는 객체여야 합니다")],
                              warnings=warnings, payload=payload, unit_system=si.unit_system,
                              include_debug=include_debug, t0=t0)
-        extra_keys = set(fracture) - {"G_c", "G_Ic", "G_IIc", "eta"}
+        extra_keys = set(fracture) - set(FRACTURE_EDGE_KEYS)
         f_e = units.TO_SI[si.unit_system]["energy_area"]
 
         def _pos(key):
@@ -4461,7 +4467,7 @@ def run_sandwich_local(payload, core, applied=None, shear=None, core_ply=None,
                    detail="core는 {\"Ez\": >0, \"Gc\": >0, \"cell_size\"?: >0, "
                           "\"shear_strength\"?: >0} 이어야 합니다")
     else:
-        extra = set(core) - {"Ez", "Gc", "cell_size", "shear_strength"}
+        extra = set(core) - set(CORE_KEYS)
         if extra:
             err = item("E100", field="core",
                        detail=f"core 에 지원하지 않는 키 {sorted(extra)} 가 있습니다")
@@ -4889,7 +4895,7 @@ def run_lap_joint(payload, adhesive, overlap, load, laminate_2=None,
         err = item("E100", field="joint_type",
                    detail="joint_type은 'double_lap'(편심 없음, Volkersen 유효) 또는 "
                           "'single_lap'(편심 있음 — peel 이 지배할 수 있어 비보수) 이어야 합니다")
-    elif not isinstance(adhesive, dict) or set(adhesive) - {"G", "thickness", "shear_strength"}:
+    elif not isinstance(adhesive, dict) or set(adhesive) - set(ADHESIVE_KEYS):
         err = item("E100", field="adhesive",
                    detail="adhesive는 {\"G\": >0, \"thickness\": >0, \"shear_strength\"?: >0} "
                           "만 허용합니다")

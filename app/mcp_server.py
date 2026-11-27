@@ -1334,13 +1334,13 @@ def assess_notched_strength(
     """원공이 있는 적층판의 응력집중계수 K_T(확정값)와 노치 강도 σ_OH(조건부값)를 나눠서 준다.
 
     K_T∞ = 1 + √(2(√(Ex/Ey) − νxy) + Ex/Gxy) 는 순수 폐형해다(등방이면 3). 노치 강도는 Whitney–Nuismer 인데 특성거리
-    d0(점응력) · a0(평균응력)는 재료 · 적층별 시험 피팅 상수라 답이 크게 민감하다 — 그래서 d0 · a0 를 주지 않으면 σ_OH 를 내지 않는다(임의 기본값은
-    그럴듯한 오답이 된다). unnotched_strength 와 함께 주면 계산하되 W130 으로 그 종속을 적는다. 무한 판 가정이라 구멍이 판 폭의 1/5 을 넘으면 유한
-    폭 보정이 필요하다. 구멍 없는 적층의 강도 판정은 recover_ply_stresses · compute_failure_envelope, 날카로운 균열은
-    assess_crack_tip_field(등방) · assess_interface_crack(복합재)을 쓴다.
+    d0(점응력) · a0(평균응력)는 재료 · 적층별 시험 피팅 상수라 답이 크게 민감하다 — 그래서 d0 · a0 를 주지 않으면 노치 강도를 내지 않는다(임의 기본값은
+    그럴듯한 오답이 된다). 주면 비(σ_OH/σ_un)를, unnotched_strength 도 주면 σ_OH 를 계산하되 W130 으로 그 종속을 적는다. 무한 판 가정이라
+    구멍이 판 폭의 1/5 을 넘으면 유한 폭 보정이 필요하다. 구멍 없는 적층의 강도 판정은 recover_ply_stresses ·
+    compute_failure_envelope, 날카로운 균열은 assess_crack_tip_field(등방) · assess_interface_crack(복합재)을 쓴다.
 
     응답 data 는 K_T, effective_constants{Ex, Ey, Gxy, nu_xy}, confidence{K_T, notched_strength} 를, d0
-    · a0 와 unnotched_strength 를 주면 notched_strength 도 담는다.
+    · a0 를 주면 notched_strength(비 ratio, 강도까지 주면 sigma_OH)도 담는다.
     """
     return _guarded(PIPE.run_notched_strength, laminate, hole_diameter=hole_diameter,
                     unnotched_strength=unnotched_strength, d0=d0, a0=a0)

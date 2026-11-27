@@ -5127,43 +5127,47 @@ def run_notched_strength(payload, hole_diameter, unnotched_strength=None,
     }
     warn = list(warnings)
     if d0 is not None or a0 is not None:
-        if unnotched_strength is None:
+        # 비 σ_OH/σ_un 는 K_T 와 d0 · a0 로만 정해진다 — 무노치 강도가 없어도 비는 낸다(설명이
+        # 그렇게 약속했는데 아무것도 내지 않았다, 인자 감사). 강도가 있으면 σ_OH 까지 낸다
+        s_un = float(unnotched_strength) if unnotched_strength is not None else None
+        if s_un is None:
             warn.append(item("W120", field="unnotched_strength",
-                             detail="d0/a0 를 줬지만 무노치 강도가 없어 σ_OH 를 내지 못했다"))
-        else:
-            s_un = float(unnotched_strength)
-            blk = {}
-            clipped = []
-            if d0 is not None:
-                dd = float(d0) * tosi["length"]
-                r = NT.point_stress_ratio(kt, radius, dd)
-                blk["point_stress"] = {"d0": float(d0), "ratio": r, "sigma_OH": s_un * r}
-                if NT.series_exceeds_bound(kt, radius, dd):
-                    blk["point_stress"]["clipped_to_bound"] = True
-                    clipped.append("point_stress")
-            if a0 is not None:
-                aa = float(a0) * tosi["length"]
-                r = NT.average_stress_ratio(kt, radius, aa)
-                blk["average_stress"] = {"a0": float(a0), "ratio": r, "sigma_OH": s_un * r}
-                if NT.series_exceeds_bound(kt, radius, aa, average=True):
-                    blk["average_stress"]["clipped_to_bound"] = True
-                    clipped.append("average_stress")
+                             detail="무노치 강도가 없어 σ_OH 는 내지 못했다 — 비(ratio = σ_OH/σ_un)만 낸다"))
+        blk = {}
+        clipped = []
+        if d0 is not None:
+            dd = float(d0) * tosi["length"]
+            r = NT.point_stress_ratio(kt, radius, dd)
+            blk["point_stress"] = {"d0": float(d0), "ratio": r,
+                                   **({"sigma_OH": s_un * r} if s_un is not None else {})}
+            if NT.series_exceeds_bound(kt, radius, dd):
+                blk["point_stress"]["clipped_to_bound"] = True
+                clipped.append("point_stress")
+        if a0 is not None:
+            aa = float(a0) * tosi["length"]
+            r = NT.average_stress_ratio(kt, radius, aa)
+            blk["average_stress"] = {"a0": float(a0), "ratio": r,
+                                     **({"sigma_OH": s_un * r} if s_un is not None else {})}
+            if NT.series_exceeds_bound(kt, radius, aa, average=True):
+                blk["average_stress"]["clipped_to_bound"] = True
+                clipped.append("average_stress")
+        if s_un is not None:
             blk["unnotched_strength"] = s_un
-            blk["definition"] = ("Whitney–Nuismer. ratio = σ_OH/σ_un ∈ [1/K_T, 1]. "
-                                 "d0/a0→0 이면 1/K_T, →∞ 이면 1 로 환원된다")
-            if clipped:
-                warn.append(item("W130", field="notched_strength",
-                                 detail=f"K_T = {kt:.4g} 가 커서 Lekhnitskii σ_y 의 8차 절단급수가 "
-                                        f"물리 상한을 깼다({', '.join(clipped)}) — 자르지 않으면 "
-                                        f"σ_OH > σ_un, 즉 '구멍 뚫은 판이 더 강하다'는 답이 나온다. "
-                                        f"K_T ≳ {NT.KT_SERIES_VALID:.4g} 인 강한 이방 적층에서는 이 "
-                                        f"근사 자체가 유효하지 않으니 σ_OH 를 쓰지 말 것"))
-            data["notched_strength"] = blk
+        blk["definition"] = ("Whitney–Nuismer. ratio = σ_OH/σ_un ∈ [1/K_T, 1]. "
+                             "d0/a0→0 이면 1/K_T, →∞ 이면 1 로 환원된다")
+        if clipped:
             warn.append(item("W130", field="notched_strength",
-                             detail="**d0·a0 는 재료·적층별 시험 피팅 상수**이고 답이 여기에 강하게 "
-                                    "민감하다 — 실측 [±45/0/90]s φ6.35 에서 d0 = 0.5~2.0 mm 만 바꿔도 "
-                                    "σ_OH 가 234~368 MPa 로 갈린다. 이 값을 시험 없이 쓰지 말 것. "
-                                    "K_T 는 폐형해라 그런 종속이 없다"))
+                             detail=f"K_T = {kt:.4g} 가 커서 Lekhnitskii σ_y 의 8차 절단급수가 "
+                                    f"물리 상한을 깼다({', '.join(clipped)}) — 자르지 않으면 "
+                                    f"σ_OH > σ_un, 즉 '구멍 뚫은 판이 더 강하다'는 답이 나온다. "
+                                    f"K_T ≳ {NT.KT_SERIES_VALID:.4g} 인 강한 이방 적층에서는 이 "
+                                    f"근사 자체가 유효하지 않으니 σ_OH 를 쓰지 말 것"))
+        data["notched_strength"] = blk
+        warn.append(item("W130", field="notched_strength",
+                         detail="**d0·a0 는 재료·적층별 시험 피팅 상수**이고 답이 여기에 강하게 "
+                                "민감하다 — 실측 [±45/0/90]s φ6.35 에서 d0 = 0.5~2.0 mm 만 바꿔도 "
+                                "σ_OH 가 234~368 MPa 로 갈린다. 이 값을 시험 없이 쓰지 말 것. "
+                                "K_T 는 폐형해라 그런 종속이 없다"))
     else:
         warn.append(item("W120", field="d0/a0",
                          detail="특성거리 d0(점응력)·a0(평균응력)가 없어 노치 강도를 내지 않았다 — "

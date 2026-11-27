@@ -366,3 +366,18 @@ def test_isotropic_notched_ratio_unchanged():
     ps = d["notched_strength"]["point_stress"]
     assert ps["ratio"] == pytest.approx(0.558391, rel=1e-5)
     assert "clipped_to_bound" not in ps
+
+
+def test_ratio_without_unnotched_strength():
+    """비 σ_OH/σ_un 는 K_T 와 d0 · a0 로만 정해진다 — 설명은 '강도가 없으면 비만 낸다' 인데 아무것도
+    내지 않았다. 강도를 주면 같은 비에 강도를 곱한다."""
+    qi = {"unit_system": "SI_mm", "laminae": [
+        {"material": {"type": "orthotropic_2d", "E1": 181000.0, "E2": 10300.0, "G12": 7170.0, "nu12": 0.28},
+         "angle_deg": a, "thickness": 0.125} for a in (45, 0, -45, 90, 90, -45, 0, 45)]}
+    only = srv.assess_notched_strength(qi, hole_diameter=6.35, d0=1.0, a0=3.0)["data"]["notched_strength"]
+    full = srv.assess_notched_strength(qi, hole_diameter=6.35, d0=1.0, a0=3.0,
+                                       unnotched_strength=600.0)["data"]["notched_strength"]
+    assert only["point_stress"]["ratio"] == pytest.approx(full["point_stress"]["ratio"])
+    assert only["average_stress"]["ratio"] == pytest.approx(full["average_stress"]["ratio"])
+    assert "sigma_OH" not in only["point_stress"] and "unnotched_strength" not in only
+    assert full["point_stress"]["sigma_OH"] == pytest.approx(600.0 * full["point_stress"]["ratio"])

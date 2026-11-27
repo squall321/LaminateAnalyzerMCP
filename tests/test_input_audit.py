@@ -245,3 +245,21 @@ def test_advertised_nested_bounds_are_the_servers_checks(tool, arg, obj, rest):
         for v in outside:
             env = getattr(srv, tool)(**{**rest, arg: {**obj, key: v}})
             assert _refused(env, base, arg, key), (tool, arg, key, v, env["warnings"])
+
+
+# ── 균질화 구성상 — 두 도구가 같은 검사 ───────────────────────────────────────
+def _comp(**kw):
+    return {"material": {"type": "isotropic", "E": 117000.0, "nu": 0.34, **kw}, "volume_fraction": 0.6}
+
+
+_RESIN = {"material": {"type": "isotropic", "E": 3500.0, "nu": 0.35, "rho": 1.2e-9}, "volume_fraction": 0.4}
+
+
+@pytest.mark.parametrize("tool", ["homogenize_layer", "homogenize_patterned_layer"])
+@pytest.mark.parametrize("bad", [{"rho": -8.9e-9}, {"rho": 0.0}, {"nu": 0.7}, {"alpha": float("inf")}])
+def test_homogenization_refuses_impossible_components(tool, bad):
+    """homogenize_layer 는 음수 밀도로 등가 밀도 −4.86e-9 를 ok 로 냈고 nu 0.7 · 무한 alpha 도
+    받았다. 패턴층 도구는 nu 는 걸렀지만 0 이하 rho · 무한 alpha 를 말없이 버렸다."""
+    env = getattr(srv, tool)([_comp(**bad), _RESIN])
+    assert env["data"] is None and env["errors"][0]["code"] == "E100"
+    assert env["errors"][0]["field"] == "components[0]"

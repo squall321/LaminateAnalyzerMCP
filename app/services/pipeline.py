@@ -842,19 +842,15 @@ def run_homogenize(components, include_debug: bool = False) -> dict:
                    detail="components는 2개 이상 {material(isotropic), volume_fraction} 목록이어야 합니다")
     else:
         for i, c in enumerate(components):
-            m = c.get("material") if isinstance(c, dict) else None
-            fvol = c.get("volume_fraction") if isinstance(c, dict) else None
-            ok = (isinstance(m, dict) and m.get("type") == "isotropic"
-                  and isinstance(m.get("E"), (int, float)) and m.get("E") > 0
-                  and isinstance(m.get("nu"), (int, float))
-                  and isinstance(fvol, (int, float)) and not isinstance(fvol, bool) and 0 < fvol <= 1)
-            if not ok:
+            if not _component_ok(c):
                 err = item("E100", field=f"components[{i}]",
-                           detail=f"components[{i}]는 {{material: {{type:'isotropic', E>0, nu}}, volume_fraction∈(0,1]}} 이어야 합니다")
+                           detail=f"components[{i}]는 {{material: {{type:'isotropic', E>0, nu∈(-1,0.5), "
+                                  f"alpha?(유한), rho?(>0)}}, volume_fraction∈(0,1]}} 이어야 합니다")
                 break
+            m, fvol = c["material"], c["volume_fraction"]
             parsed.append((float(fvol), float(m["E"]), float(m["nu"]),
-                           float(m["alpha"]) if isinstance(m.get("alpha"), (int, float)) else None,
-                           float(m["rho"]) if isinstance(m.get("rho"), (int, float)) else None))
+                           float(m["alpha"]) if "alpha" in m else None,
+                           float(m["rho"]) if "rho" in m else None))
     if err is None and abs(sum(p[0] for p in parsed) - 1.0) > 1e-6:
         err = item("E100", field="components",
                    detail=f"volume_fraction 합이 1이어야 합니다 (현재 {sum(p[0] for p in parsed):.6f})")
@@ -3567,6 +3563,21 @@ def _bend_options_need_radius(bend_radius, bend_axis, width) -> dict | None:
     return None
 
 
+def _component_ok(c) -> bool:
+    """균질화 구성상 하나 — 등방 재질(E > 0, −1 < nu < 0.5, 주면 alpha 유한 · rho > 0)과 체적분율 (0, 1].
+
+    homogenize_layer 는 nu · alpha · rho 를 보지 않아 음수 밀도로 음수 등가 밀도를 냈고, 패턴층
+    도구는 nu 만 보고 틀린 rho · alpha 를 말없이 버렸다(C4 탐침) — 두 도구가 이것을 같이 쓴다.
+    """
+    m = c.get("material") if isinstance(c, dict) else None
+    fv = c.get("volume_fraction") if isinstance(c, dict) else None
+    return (isinstance(m, dict) and m.get("type") == "isotropic" and _num_ok(m.get("E"))
+            and _num_ok(m.get("nu"), positive=False) and -1.0 < m["nu"] < 0.5
+            and ("alpha" not in m or _num_ok(m["alpha"], positive=False))
+            and ("rho" not in m or _num_ok(m["rho"]))
+            and _num_ok(fv) and fv <= 1.0)
+
+
 def _vec3_ok(v) -> bool:
     """길이 3 리스트이고 성분이 유한한 숫자나 null(자유 성분)인가 — 곡률 · 면내변형 지정의 꼴."""
     return (isinstance(v, list) and len(v) == 3
@@ -4886,20 +4897,15 @@ def run_patterned_layer(components, include_debug: bool = False) -> dict:
                    detail="components는 2개 이상 {material(isotropic), volume_fraction} 목록이어야 합니다")
     else:
         for i, c in enumerate(components):
-            m = c.get("material") if isinstance(c, dict) else None
-            fv = c.get("volume_fraction") if isinstance(c, dict) else None
-            ok = (isinstance(m, dict) and m.get("type") == "isotropic"
-                  and _num_ok(m.get("E")) and isinstance(m.get("nu"), (int, float))
-                  and not isinstance(m.get("nu"), bool) and -1.0 < m["nu"] < 0.5
-                  and _num_ok(fv) and fv <= 1.0)
-            if not ok:
+            if not _component_ok(c):
                 err = item("E100", field=f"components[{i}]",
-                           detail=f"components[{i}]는 {{material: {{type:'isotropic', E>0, "
-                                  f"nu∈(-1,0.5)}}, volume_fraction∈(0,1]}} 이어야 합니다")
+                           detail=f"components[{i}]는 {{material: {{type:'isotropic', E>0, nu∈(-1,0.5), "
+                                  f"alpha?(유한), rho?(>0)}}, volume_fraction∈(0,1]}} 이어야 합니다")
                 break
+            m, fv = c["material"], c["volume_fraction"]
             parsed.append((float(fv), float(m["E"]), float(m["nu"]),
-                           float(m["alpha"]) if _num_ok(m.get("alpha"), positive=False) else None,
-                           float(m["rho"]) if _num_ok(m.get("rho")) else None))
+                           float(m["alpha"]) if "alpha" in m else None,
+                           float(m["rho"]) if "rho" in m else None))
     if err is None and abs(sum(p_[0] for p_ in parsed) - 1.0) > 1e-6:
         err = item("E100", field="components",
                    detail=f"volume_fraction 합이 1이어야 합니다 (현재 {sum(p_[0] for p_ in parsed):.6f})")

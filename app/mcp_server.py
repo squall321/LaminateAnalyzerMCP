@@ -260,20 +260,19 @@ _BLOCKS = _array({"minItems": 1, "items": {
                    "name": {"type": "string", "description": "블록 이름"}}}})
 
 
-def _components(nu: dict):
-    """균질화 구성상 — 등방 재질과 체적분율(0, 1], 둘 이상. 패턴층만 nu 범위를 거른다."""
-    return _array({"minItems": 2, "items": {
-        "type": "object", "required": ["material", "volume_fraction"],
-        "properties": {
-            "material": {"type": "object", "required": ["type", "E", "nu"], "description": "등방 재질",
-                         "properties": {
-                "type": {"type": "string", "enum": ["isotropic"], "description": "재질 꼴"},
-                "E": {"type": "number", "exclusiveMinimum": 0, "description": "탄성계수"},
-                "nu": {"type": "number", **nu, "description": "포아송비"},
-                "alpha": {"type": "number", "description": "CTE [1/K]"},
-                "rho": {"type": "number", "description": "밀도"}}},
-            "volume_fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1,
-                                "description": "체적분율 — 합이 1"}}}})
+# 균질화 구성상 — 등방 재질(E > 0, −1 < nu < 0.5, rho > 0)과 체적분율(0, 1], 둘 이상(두 도구가 같다)
+_COMPONENTS = _array({"minItems": 2, "items": {
+    "type": "object", "required": ["material", "volume_fraction"],
+    "properties": {
+        "material": {"type": "object", "required": ["type", "E", "nu"], "description": "등방 재질",
+                     "properties": {
+            "type": {"type": "string", "enum": ["isotropic"], "description": "재질 꼴"},
+            "E": {"type": "number", "exclusiveMinimum": 0, "description": "탄성계수"},
+            "nu": {"type": "number", "exclusiveMinimum": -1, "exclusiveMaximum": 0.5, "description": "포아송비"},
+            "alpha": {"type": "number", "description": "CTE [1/K]"},
+            "rho": {"type": "number", "exclusiveMinimum": 0, "description": "밀도"}}},
+        "volume_fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1,
+                            "description": "체적분율 — 합이 1"}}}})
 
 
 # 경계조건으로 받는 값 — 이름 둘과 S·C 네 글자 16종(세 도구가 전부 받는 것을 쟀다. 자유변 F 는
@@ -804,7 +803,7 @@ def compute_thermal_response(
 
 @_tool
 def homogenize_layer(
-    components: Annotated[list[dict], Field(description=_A_COMPONENTS, json_schema_extra=_components({}))],
+    components: Annotated[list[dict], Field(description=_A_COMPONENTS, json_schema_extra=_COMPONENTS)],
 ) -> ENV.Envelope:
     """방향 없는 혼합층(예: 동박률이 있는 PCB 동박층)의 면내 등가 물성을 등방 Voigt 병렬 혼합으로 만든다.
 
@@ -1294,8 +1293,7 @@ def estimate_spectrum_life(
 
 @_tool
 def homogenize_patterned_layer(
-    components: Annotated[list[dict], Field(description=_A_COMPONENTS, json_schema_extra=_components(
-        {"exclusiveMinimum": -1, "exclusiveMaximum": 0.5}))],
+    components: Annotated[list[dict], Field(description=_A_COMPONENTS, json_schema_extra=_COMPONENTS)],
 ) -> ENV.Envelope:
     """방향이 있는 패턴층(동박 트레이스 등)을 평행 스트라이프로 보고 직교이방 등가 물성을 만든다 — 패턴 방향을 살린다.
 

@@ -13,9 +13,9 @@ CATALOG: dict[str, tuple[str, str, str]] = {
     "E102": ("EMPTY_LAMINATE",
              "laminae가 비어 있습니다.",
              "최소 1개 ply를 포함해 다시 호출하세요. laminae[0]이 최하단 ply입니다."),
-    "E103": ("TOO_MANY_PLIES",
-             "ply 수({n})가 최대 {max}를 초과했습니다.",
-             "적층을 {max}개 이하로 줄이거나 반복 구간을 나눠 호출하세요."),
+    "E103": ("TOO_MANY_PLIES",          # 일괄 평가의 적층안 개수에도 준용한다(계획서 §11)
+             "{what} 수({n})가 최대 {max}를 초과했습니다.",
+             "{what} 수를 {max}개 이하로 줄이거나 {split} 호출하세요."),
     "E104": ("PAYLOAD_TOO_LARGE",
              "payload 크기({size} bytes)가 한계({max} bytes)를 초과했습니다.",
              "불필요한 필드를 제거하거나 요청을 분할해 다시 호출하세요."),

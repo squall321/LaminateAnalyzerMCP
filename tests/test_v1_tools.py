@@ -111,7 +111,11 @@ def test_batch_mixed_results_with_criteria():
 def test_batch_limits_and_timeout(monkeypatch):
     assert srv.batch_evaluate_laminates([])["errors"][0]["code"] == "E100"
     too_many = [lam([0]) for _ in range(config.MAX_BATCH + 1)]
-    assert srv.batch_evaluate_laminates(too_many)["errors"][0]["code"] == "E103"
+    err = srv.batch_evaluate_laminates(too_many)["errors"][0]
+    assert err["code"] == "E103"
+    # 무엇의 개수인지 말한다 — "ply 수(33)" 라고 하면 적층을 줄이러 간다
+    assert f"적층안 수({config.MAX_BATCH + 1})" in err["message"] and "ply" not in err["message"]
+    assert "나눠" in err["suggestion"] and "ply" not in err["suggestion"]
     monkeypatch.setattr(config, "COMPUTE_TIMEOUT_S", -1.0)
     assert srv.batch_evaluate_laminates([lam([0])])["errors"][0]["code"] == "E500"
 

@@ -47,7 +47,9 @@ def test_e101_unit_system_required():
 def test_e102_empty_and_e103_too_many():
     assert "E102" in codes_of(PIPE.run_analysis(lam([])))
     many = lam([ply() for _ in range(config.MAX_PLIES + 1)])
-    assert "E103" in codes_of(PIPE.run_analysis(many))
+    env = PIPE.run_analysis(many)
+    assert "E103" in codes_of(env)
+    assert f"ply 수({config.MAX_PLIES + 1})" in env["errors"][0]["message"]
 
 
 def test_e104_payload_too_large():

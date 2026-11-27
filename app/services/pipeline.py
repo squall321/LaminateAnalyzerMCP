@@ -382,7 +382,8 @@ def run_batch(laminates, criteria: dict | None = None, include_debug: bool = Fal
                          warnings=[], payload=hash_payload, include_debug=include_debug, t0=t0)
     if len(laminates) > config.MAX_BATCH:
         return ENV.build(data=None,
-                         errors=[item("E103", field="laminates", n=len(laminates), max=config.MAX_BATCH)],
+                         errors=[item("E103", field="laminates", what="적층안", split="여러 번에 나눠",
+                                      n=len(laminates), max=config.MAX_BATCH)],
                          warnings=[], payload=hash_payload, include_debug=include_debug, t0=t0)
 
     results = []

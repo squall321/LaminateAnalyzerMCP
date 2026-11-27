@@ -100,7 +100,8 @@ def validate_and_convert(payload) -> tuple[SiLaminate | None, list[dict], list[d
     if not isinstance(laminae, list) or len(laminae) == 0:
         return None, [item("E102", field="laminae")], warnings
     if len(laminae) > config.MAX_PLIES:
-        return None, [item("E103", field="laminae", n=len(laminae), max=config.MAX_PLIES)], warnings
+        return None, [item("E103", field="laminae", what="ply", split="반복 구간을 나눠",
+                           n=len(laminae), max=config.MAX_PLIES)], warnings
 
     # 구조 검증 (pydantic) — E100/E202 매핑
     try:

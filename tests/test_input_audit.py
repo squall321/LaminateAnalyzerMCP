@@ -122,6 +122,7 @@ _CASES = [   # (도구, 인자, 고친 칸이 든 객체, 그 밖의 인자, 나
     ("assess_crack_growth_rate", "growth", {"C": 1e-11, "m": 3.0, "gamma": 1.5}, _CGR, "W120"),   # 설명은 0~1
     ("assess_crack_growth_rate", "growth", {"C": 1e-11, "m": 3.0, "delta_K_th": -1.0}, _CGR, "W120"),
     ("assess_crack_growth_rate", "roughness", {"hurst": 0.8, "sigma_0": -0.001}, _CGR, "W120"),
+    ("assess_crack_growth_rate", "roughness", {"hurst": 1.5}, _CGR, "W120"),     # 안내문은 0~1 이라 했다
 ]
 
 
@@ -134,3 +135,10 @@ def test_non_positive_physical_values_are_refused_or_skipped(tool, arg, obj, res
     else:
         assert env["errors"] == [], env["errors"]
         assert any(c == "W120" and (f or "").startswith(arg) for c, f in _codes(env, "warnings"))
+
+
+def test_hurst_above_one_is_skipped_not_computed():
+    """Hurst 지수는 자기아핀 면에서 0~1 이다 — 1.5 를 '문헌 범위 밖' 경고와 함께 계산했었다."""
+    over = srv.assess_crack_growth_rate(roughness={"hurst": 1.5}, **_CGR)["data"]
+    at_one = srv.assess_crack_growth_rate(roughness={"hurst": 1.0}, **_CGR)["data"]
+    assert "roughness" not in over and "roughness" in at_one

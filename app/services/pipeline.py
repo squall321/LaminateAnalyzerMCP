@@ -6383,7 +6383,7 @@ def run_crack_growth(payload, ply, delta_stress, growth=None, cycle=None,
     # ── 파면 러프니스 (지표 전용) ──────────────────────────────────────────
     if isinstance(roughness, dict):
         extra = set(roughness) - set(ROUGHNESS_KEYS)
-        if (extra or not _num_ok(roughness.get("hurst"))
+        if (extra or not (_num_ok(roughness.get("hurst")) and roughness["hurst"] <= 1.0)
                 or any(k in roughness and not _num_ok(roughness[k]) for k in ("sigma_0", "length_ratio"))):
             warn.append(item("W120", field="roughness",
                              detail=f'roughness 는 {{{", ".join(ROUGHNESS_KEYS)}}} 이고 hurst 가 '

@@ -381,3 +381,16 @@ def test_ratio_without_unnotched_strength():
     assert only["average_stress"]["ratio"] == pytest.approx(full["average_stress"]["ratio"])
     assert "sigma_OH" not in only["point_stress"] and "unnotched_strength" not in only
     assert full["point_stress"]["sigma_OH"] == pytest.approx(600.0 * full["point_stress"]["ratio"])
+
+
+def test_span_without_a_relaxing_core_is_said_not_skipped():
+    """span 을 줬는데 점탄성 순응층이 바깥에 있으면(코어가 아니면) 부분합성 이완을 말없이 건너뛰었다."""
+    psa = {"type": "isotropic", "E": 1.0, "nu": 0.49,
+           "viscoelastic": {"E0": 1.0, "Einf": 0.05, "tau_s": 3600.0}}
+    outer = {"unit_system": "SI_mm", "laminae": [
+        {"material": UTG, "angle_deg": 0.0, "thickness": 0.05},
+        {"material": PI, "angle_deg": 0.0, "thickness": 0.05},
+        {"material": psa, "angle_deg": 0.0, "thickness": 0.025}]}
+    env = srv.solve_stress_relaxation(outer, times_s=[0.0, 36000.0], bend_radius=5.0, span=20.0)
+    assert "partial_composite" not in env["data"]["times"][0]
+    assert ("W120", "span") in [(w["code"], w.get("field")) for w in env["warnings"]]

@@ -5403,6 +5403,12 @@ def run_stress_relaxation(payload, times_s, kappa=None, bend_radius=None,
         warn.append(item("W120", field="span",
                          detail=f"laminae[{core_k}] 가 이완하는 순응층인데 span 이 없어 부분합성 "
                                 f"이완을 보지 못했다 — 폴더블 스택은 이쪽이 지배적이다"))
+    elif core_k is None and span_si is not None:
+        # 반대 경우는 말이 없었다 — span 을 준 사용자는 부분합성 이완을 봤다고 믿는다(인자 감사)
+        warn.append(item("W120", field="span",
+                         detail="span 을 줬지만 이완하는 순응층(점탄성이면서 이웃보다 무른 안쪽 층)이 "
+                                "없어 부분합성 이완을 내지 않았다 — 점탄성층이 바깥에 있으면 전단 "
+                                "결합이 없어 그 경로는 뜻이 없다"))
     if last["time_s"] < 3.0 * max(si.plies[k].ve_tau_s for k in ve_idx):
         warn.append(item("W120", field="times_s",
                          detail=f"최종 시점이 완화 시정수의 3배 미만이다 — 이완이 아직 진행 중이라 "

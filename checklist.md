@@ -495,9 +495,9 @@
       바꾸기 전에 서버 → 클라이언트 채널(elicitation · sampling · list_changed · roots, 그리고 진행 ·
       로그 알림)을 원천에서 찾았다 — **0건**. 세션 id 를 내지 않고 initialize 없이 tools/list ·
       tools/call 이 따로 선다(시험 셋, 옛 코드로 셋 다 실패) · 전체 1280 통과 · 0.31.1
-- [ ] 위 커밋 push — 사용자 확인과 cae00 5차 동결 해제(hwaxportal-87)를 기다린다. 올린 뒤 커밋 · SIF
-      내용 해시 · 캐시 열쇠를 hwaxportal-71 · 87 둘에 알린다(SIF 숫자는 허브 쪽이 안다)
-- [ ] **MCP 현대화 2단계 — 가지 `mcp-modernize`** (2026-11-27, 포털 hwaxportal-71 이 전한 사용자 지시
+- [x] 위 커밋 push — 11-30 2단계와 함께 올렸다(아래). 5차 동결은 11-25 에 이미 풀려 있었다(포털
+      R25-16 — 그 알림이 이 세션에 빠졌었다고 71 이 11-30 에 알렸다)
+- [x] **MCP 현대화 2단계 — 가지 `mcp-modernize`** (2026-11-27, 포털 hwaxportal-71 이 전한 사용자 지시
       「다 잘 고치자. 남기지 말고 최대한 많이 고쳐」 · 정본 HWAXPortal/docs/mcp-modernize/contract.md)
       - [x] C9 — 인자 설명의 게이트웨이 접두 이름(`mcp__materialtwin__…`)을 뺀다 (9331cce)
       - [x] C3 — 닫힌 어휘 문자열 인자를 enum 으로(스키마로 알리고 검증은 서버가 — E 코드 안내문을 지킨다)
@@ -526,9 +526,9 @@
       - [x] C4 중첩 — 객체 칸 66개에 서버가 거르는 범위(탐침으로 잰 것만, 거르지 않던 15칸은 먼저
             막음) · 숫자 경계 95 → 161/242 · 알린 경계 = 서버 시험
       - [x] 판 0.32.0 (config · manifest · 판 고정 시험)
-      - [x] P2 · P3 — SDK 2.x(MCPServer · 두 세대): 가지 `mcp-sdk2` 의 한 커밋(결정 15). venv(mcp 2.3)
-            에서 전체 시험 통과. P3 는 봉투 유지(계산 오류는 예외가 아니라 errors[])
-      - [ ] 커밋마다 tools/list 실측(contract 표 숫자) · 전체 시험 · push 는 사용자 확인 + 5차 동결 해제 뒤
-      - [ ] push 하면 커밋을 알린다 — hwaxportal-71 · 87(SIF 숫자는 허브 쪽) · stepforge-d4(0.32.0 의 ready
+      - [x] P2 · P3 — SDK 2.x(MCPServer · 두 세대): 가지 `mcp-sdk2` 의 한 커밋(결정 15) → 11-30 사용자
+            결정으로 main 에 넣었다. 로컬 .venv 도 mcp 2.3 으로 올렸다. P3 는 봉투 유지
+      - [x] 커밋마다 tools/list 실측(contract 표 숫자) · 전체 시험 · push 는 사용자 확인(11-30) 뒤
+      - [x] push 하면 커밋을 알린다(push 직후 보냄) — hwaxportal-71 · 87(SIF 숫자는 허브 쪽) · stepforge-d4(0.32.0 의 ready
             검증 · rho W110 이 D-709 경로에 닿는다. 그쪽은 바꿀 것 없다고 11-30 답). mcp-sdk2 를 함께 올리면
             그 전에 mcp-modernize 머리 위로 다시 얹는다

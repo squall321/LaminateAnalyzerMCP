@@ -529,3 +529,6 @@
       - [ ] P2 · P3 — SDK 2.x: 격리된 venv 에서 시제품부터(2.0 이 FastMCP 를 바꿔 `mcp<2` 핀이 있다).
             사본에서 2.3 전체 시험 통과 → 가지 `mcp-sdk2` 의 한 커밋으로(결정 15). P3 는 봉투 유지
       - [ ] 커밋마다 tools/list 실측(contract 표 숫자) · 전체 시험 · push 는 사용자 확인 + 5차 동결 해제 뒤
+      - [ ] push 하면 커밋을 알린다 — hwaxportal-71 · 87(SIF 숫자는 허브 쪽) · stepforge-d4(0.32.0 의 ready
+            검증 · rho W110 이 D-709 경로에 닿는다. 그쪽은 바꿀 것 없다고 11-30 답). mcp-sdk2 를 함께 올리면
+            그 전에 mcp-modernize 머리 위로 다시 얹는다

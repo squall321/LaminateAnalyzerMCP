@@ -42,6 +42,7 @@ def test_mcp_streamable_http_initialize(client):
                    {"protocolVersion": "2025-03-26", "capabilities": {},
                     "clientInfo": {"name": "smoke", "version": "0"}})
     assert body["result"]["serverInfo"]["name"] == "laminate-analyzer"
+    assert body["result"]["serverInfo"]["version"] == config.SERVER_VERSION    # 게이트웨이가 판을 읽는다
     # **stateless** — 세션을 만들지 않으므로 세션 id 를 내주지 않는다(2026-11-27)
     assert "mcp-session-id" not in {k.lower() for k in r.headers.keys()}
 

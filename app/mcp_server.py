@@ -28,7 +28,8 @@ _INSTRUCTIONS = """적층 복합재의 강성 · 중립면 · 강도 · 좌굴 �
 
 # SDK 2.x(포털 mcp-modernize 2단계 P2) — 옛 세대(initialize)와 2026-07-28 세대를 한 자리에서 받는다.
 # 전송 설정(stateless · Host 검증)은 HTTP 앱을 만들 때 건다(app/main.py).
-mcp = MCPServer(config.SERVER_NAME, instructions=_INSTRUCTIONS)
+# serverInfo.version 은 서버 판이다 — 2.x 는 따로 받지 않으면 빈 글을 낸다(1.x 는 SDK 판을 냈다)
+mcp = MCPServer(config.SERVER_NAME, instructions=_INSTRUCTIONS, version=config.SERVER_VERSION)
 
 
 # ── MCP 도구 표지 (2026-11-11) ────────────────────────────────────────────────
